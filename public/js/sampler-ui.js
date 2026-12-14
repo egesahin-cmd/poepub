@@ -12,7 +12,8 @@ var SMPUI = (function () {
   'use strict';
   var PAGE_NAME = { wave: 'WAVE', pad: 'PAD', time: 'TIME', env: 'ENV', bus: 'BUS', ratio: 'RATIO' };
   var MODES = [['hold', 'HOLD'], ['loop', 'LOOP'], ['rev', 'REV']];
-  var LIVE_PAGES = ['wave', 'pad', 'env'];   /* pages that exist so far; the rest are drawn dim */
+  var LIVE_PAGES = ['wave', 'pad', 'env', 'bus'];   /* pages that exist so far; the rest are drawn dim */
+  var BUS_PAGES = { bus: 'bus', ratio: 'ratio filter' };   /* pages about the whole sampler, not the selected pad: their head line */
   var INK = '#ede7d4';
   var FULL = 'Memory is full. Clear a pad first';
   var FROM = { file: 'file', mic: 'microphone', inside: 'this app', link: 'link', freesound: 'Freesound' };
@@ -325,18 +326,34 @@ var SMPUI = (function () {
         dead: function (q) { return q.loop && !q.hold; } },
       { key: 'bend', name: 'BEND', min: -24, max: 24, bip: true, fmt: signed },
       { key: 'bendT', name: 'BEND TIME', min: 0, max: 100, fmt: function (v) { return ms(SMPC.bendMs(v)); } }
+    ]),
+    /* The bus: its fader (the mixer's fifth column is the same number), the EQ, and the three sends.
+       The sends are the mixer's own (FX channel `sampler`), shown here in their units' colours. */
+    bus: knobPage('bus', [
+      { key: 'vol', name: 'VOL', min: 0, max: 100, fmt: String, get: function () { return st().bus.vol; }, put: function (v) { SMP.setBus('vol', v); } },
+      eqKnob('lo', 'LO'), eqKnob('mid', 'MID'), eqKnob('hi', 'HI'),
+      sendKnob('drive', 'DRIVE'), sendKnob('comp', 'COMP'), sendKnob('verb', 'REV')
     ])
   };
-  /* A page of knobs, each one field of the pad. They are the app's own knob (FX.knob: drag up and
-     down), drawn cream on blue by the `smk` class. */
+  function eqKnob(key, name) {
+    return { key: key, name: name, min: -SMPC.EQ.range, max: SMPC.EQ.range, bip: true, fmt: function (v) { return signed(v) + ' dB'; },
+             get: function () { return st().bus[key]; }, put: function (v) { SMP.setBus(key, v); } };
+  }
+  function sendKnob(unit, name) {
+    return { key: unit, name: name, min: 0, max: 100, fmt: String, cls: 'u-' + unit,
+             get: function () { return FX.amt(unit, 'sampler'); }, put: function (v) { FX.setAmt(unit, 'sampler', v); } };
+  }
+  /* A page of knobs. Each is one field of the pad, unless it brings its own get and put (the bus).
+     They are the app's own knob (FX.knob: drag up and down), drawn cream on blue by the `smk` class. */
   function knobPage(name, defs) {
     return function (pad, p) {
-      var row = h('div', 'smp-knobs'), ks = {};
+      var row = h('div', 'smp-knobs' + (defs.length > 4 ? ' smp-many' : '')), ks = {};
       function label(d, q) { return typeof d.name === 'function' ? d.name(q) : d.name; }
+      function val(d) { return d.get ? d.get() : st().pads[pad][d.key]; }
       defs.forEach(function (d) {
-        var k = FX.knob(row, { name: label(d, p), value: p[d.key], min: d.min, max: d.max, bipolar: !!d.bip, readout: 'always', cls: 'smk',
+        var k = FX.knob(row, { name: label(d, p), value: val(d), min: d.min, max: d.max, bipolar: !!d.bip, readout: 'always', cls: 'smk' + (d.cls ? ' ' + d.cls : ''),
           fmt: function (v) { return d.fmt(v, st().pads[pad]); },
-          onchange: function (v) { if (v !== st().pads[pad][d.key]) SMP.set(pad, d.key, v); } });
+          onchange: function (v) { if (v === val(d)) return; if (d.put) d.put(v); else SMP.set(pad, d.key, v); } });
         k.el.dataset.k = d.key;
         k.el.classList.toggle('fxk-inert', !!d.dead && d.dead(p));
         ks[d.key] = k;
@@ -349,7 +366,7 @@ var SMPUI = (function () {
             var k = ks[d.key];
             k.el.firstChild.textContent = label(d, q);
             k.el.classList.toggle('fxk-inert', !!d.dead && d.dead(q));
-            k.set(q[d.key]);
+            k.set(val(d));
           });
         },
         destroy: function () { if (knobs[name] === ks) delete knobs[name]; }
@@ -358,10 +375,10 @@ var SMPUI = (function () {
   }
   function paintScreen() {
     var s = st(), sel = s.sel, p = s.pads[sel], buf = SMP.buffers[sel];
-    var name = LIVE_PAGES.indexOf(s.page) >= 0 ? s.page : 'wave';
-    var key = copyFrom !== null ? 'copy:' + copyFrom : buf ? name + ':' + sel + ':' + p.id : 'empty:' + sel;
-    el.num.textContent = two(sel + 1);
-    el.name.textContent = buf ? (p.name || 'sound') : 'empty';
+    var name = LIVE_PAGES.indexOf(s.page) >= 0 ? s.page : 'wave', whole = BUS_PAGES[name];
+    var key = copyFrom !== null ? 'copy:' + copyFrom : whole ? name : buf ? name + ':' + sel + ':' + p.id : 'empty:' + sel;
+    el.num.textContent = whole && copyFrom === null ? '' : two(sel + 1);
+    el.name.textContent = whole && copyFrom === null ? whole : buf ? (p.name || 'sound') : 'empty';
     [].forEach.call(el.pages.children, function (b) { b.classList.toggle('on', b.dataset.p === name); });
     if (key === built) { if (pageApi && pageApi.update) pageApi.update(p); return; }
     if (pageApi && pageApi.destroy) pageApi.destroy();
@@ -374,7 +391,7 @@ var SMPUI = (function () {
       el.body.appendChild(h('div', 'smp-say', 'tap an empty pad to copy ' + two(copyFrom + 1) + ' there'));
       return;
     }
-    if (!buf) { el.body.appendChild(h('div', 'smp-say', 'tap a pad to get a sound')); return; }
+    if (!buf && !whole) { el.body.appendChild(h('div', 'smp-say', 'tap a pad to get a sound')); return; }
     pageApi = PAGES[name](sel, p, buf);
   }
   function paintModes() {
@@ -518,7 +535,7 @@ var SMPUI = (function () {
     /* every later opening of the tab, and any touch inside it, is a chance to get audio back
        after the phone took it away (a call, the lock button) */
     var tab = document.querySelector('.tab[data-tab="sampler"]');
-    if (tab) tab.addEventListener('click', wake);
+    if (tab) tab.addEventListener('click', function () { wake(); render(); });   /* the mixer may have moved the bus while we were away */
     root.addEventListener('pointerup', function () { if (typeof AC !== 'undefined' && AC && AC.state !== 'running') wake(); });
   }
 

@@ -1566,6 +1566,11 @@ var MIX_CH=[
   {key:'noise',label:'NOISE',get:function(){return Math.round(nMixPost*100);},set:function(v){nMixPost=v/100;if(nMGain&&AC)nMGain.gain.setTargetAtTime(v2g(nVol)*nMixPost,AC.currentTime,.02);nsVolRefresh();}},
   {key:'master',label:'MASTER',master:true,get:function(){return appMasterVol;},set:function(v){appMasterVol=v;if(appMaster&&AC)appMaster.gain.setTargetAtTime(v2g(v),AC.currentTime,.02);}}
 ];
+/* SAMPLER's bus fader, a fifth column under the fifth tab, only on a phone that has the sampler switched on.
+   initMixer() reads every get() before any file in public/js has loaded, so the number lives here (as vtVol
+   does), read from the sampler's own saved settings. The engine ramps the gain once it exists. */
+var smpBusVol=(function(){try{var b=JSON.parse(localStorage.getItem('psm_')||'{}').bus,v=b&&b.vol;return typeof v==='number'&&v>=0&&v<=100?Math.round(v):80;}catch(e){return 80;}})();
+if(smpOn)MIX_CH.splice(MIX_CH.length-1,0,{key:'sampler',label:'SAMPLER',get:function(){return smpBusVol;},set:function(v){smpBusVol=v;if(typeof SMP!=='undefined')SMP.setBus('vol',v);}});
 /* ═══════ AUTOGAIN ═══════ */
 function multiCountActive(){
   if(!multiPlaying)return 0;

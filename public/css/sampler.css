@@ -71,6 +71,11 @@
 #modSampler .smk .fxk-top{color:var(--smp-cream);opacity:.75;font-size:8px;letter-spacing:1.2px}
 #modSampler .smk .fxk-lbl{color:var(--smp-cream);font-size:10px;font-weight:500;letter-spacing:0;white-space:nowrap}
 #modSampler .smk.fxk-drag .fxk-dial::after{background:rgba(237,231,212,.16);box-shadow:none}
+/* a row of more than four (the bus has seven): smaller dials, 36 px at 110 and 40 px at 150 */
+#modSampler .smp-many .smk{--smk:calc(var(--smp-screen) * .1 + 25px)}
+#modSampler .smp-many .smk .fxk-top{letter-spacing:.8px}
+/* a send knob wears its unit's colour on the cap (fx.css .u-drive / .u-comp / .u-verb) */
+#modSampler .smk[class*=" u-"] .fxk-dial::after{background:var(--fxk)}
 
 /* ── what the screen shows ── */
 .smp-pages{display:flex;gap:2px;padding:7px 14px 0;height:29px;flex-shrink:0}

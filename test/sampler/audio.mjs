@@ -133,11 +133,38 @@ try {
   ok('a REV pad plays backwards', rv.fwd < 0.01 && rv.back > 0.05, rv);
   ok('the reversed copy follows S and E, is shared by a copied pad, and goes when a pad is cleared', rv.follows === true && rv.shared === true && rv.cleared === true, rv);
   ok('REV is refused, and says why, when the copy would not fit in memory', !!rv.full && rv.full.ok === false && rv.full.why === 'mem' && rv.fullState[0] === false && rv.fullState[1] === null, rv);
+
+  /* ── the bus: volume, EQ, sends, and the mixer's fifth column (pad 01 is a plain 1 s sine again) ── */
+  ok('off: four channels and a master', await off.ev(`MIX_CH.length === 5 && !MIX_CH.some(function(c){ return c.key === 'sampler'; }) && document.querySelectorAll('#mixerSliders .mix-col').length === 5`));
+  const rowsOff = await off.ev(`LINK._.rows.length`);
+  const bus = await run(p, `SMP.play(0); var o = {}, w = __w, N = SMP._nodes;
+    o.cols = document.querySelectorAll('#mixerSliders .mix-col').length; o.order = MIX_CH.map(function(c){ return c.key; }).join();
+    o.bb = MIX_CH[BB_VOL_CH].key; o.knobs = document.querySelectorAll('#mixerSliders .mix-fx[data-key="sampler"] .fxk').length;
+    SMP.setBus('vol', 50); await w(150); o.vol = Math.abs(N.vol.gain.value - v2g(50)) < 1e-3 && smpBusVol === 50 && MIX_CH[4].get() === 50; o.thumb = document.getElementById('mxT4').style.top;
+    MIX_CH[4].set(70); await w(150); o.mix = Math.abs(N.vol.gain.value - v2g(70)) < 1e-3 && SMP.state.bus.vol === 70;
+    SMP.setBus('lo', -12); SMP.setBus('hi', 6); o.eq = [N.eq.lo.type, N.eq.lo.frequency.value, N.eq.mid.type, N.eq.mid.frequency.value, N.eq.mid.Q.value.toFixed(2), N.eq.hi.type, N.eq.hi.frequency.value].join();
+    await w(150); o.gain = Math.abs(N.eq.lo.gain.value + 12) < 0.05 && Math.abs(N.eq.hi.gain.value - 6) < 0.05;
+    SMP.setBus('lo', -40); SMP.setBus('mid', 99); o.clamp = [SMP.state.bus.lo, SMP.state.bus.mid].join(); SMP.setBus('lo', 0); SMP.setBus('mid', 0); SMP.setBus('hi', 0);
+    FX.setAmt('verb', 'sampler', 40); o.send = FX.amt('verb', 'sampler'); o.rows = LINK._.rows.filter(function(r){ return /sampler/.test(r.id); }).length; o.nrows = LINK._.rows.length;
+    o.places = !!N.nzIn && !!N.rfIn; SMP.stopAll(); await w(150); return o;`);
+  ok('on: a fifth column in tab order with its three send knobs, BIRDBOX still found by key', bus.cols === 6 && bus.order === 'voice,multi,birdbox,noise,sampler,master' && bus.bb === 'birdbox' && bus.knobs === 3, bus);
+  ok('bus fader and mixer fader are one number', bus.vol === true && bus.mix === true && bus.thumb === '50%', bus);
+  ok('EQ: low shelf 200, peak 1 k (Q 0.7), high shelf 4 k, within 12 dB', bus.eq === 'lowshelf,200,peaking,1000,0.70,highshelf,4000' && bus.gain === true && bus.clamp === '-12,12', bus);
+  ok('sends live on FX channel sampler; LINK gains no row', bus.send === 40 && bus.rows === 0 && bus.nrows === rowsOff, [bus, rowsOff]);
+  const heard = await run(p, `var o = {}, w = __w, tap = FX.ports('sampler').tap; await SMP.savePad(2, __sine(2, 100, 48000), { name: 'low' });
+    SMP.play(2); await w(200); o.flat = await __peak(tap, 100); SMP.setBus('lo', -12); await w(200); o.cut = await __peak(tap, 100); SMP.setBus('lo', 0); await w(200);
+    SMP.setBus('vol', 35); await w(200); o.quiet = await __peak(tap, 100); SMP.setBus('vol', 70); o.want = v2g(35) / v2g(70);
+    SMP.stopAll(); await w(200); SMP.setBus('hi', 6); o.cold = SMP._nodes.eq.hi.gain.value; o.places = !!SMP._nodes.nzIn && !!SMP._nodes.rfIn; await SMP.clearPad(2); SMPS.flush(); return o;`);
+  ok('the pads really pass through the EQ and the fader', heard.flat > 0.05 && heard.cut / heard.flat > 0.2 && heard.cut / heard.flat < 0.45 && Math.abs(heard.quiet / heard.flat - heard.want) < 0.03, heard);
+  ok('a setting made while nothing sounds is there at once; the places for NOISIFY and RATIO exist', heard.cold === 6 && heard.places === true, heard);
   await p.load('/'); await ready('reloaded with a saved pad');
   yes('a saved pad is back after a reload, loaded without an audio context', await run(p, `await SMP.ready; return !!SMP.buffers[0] && !AC;`));
   yes('a REV pad has its reversed copy again after a reload, still without an audio context', await run(p, `return !!SMP._rev(1) && SMP._rev(1).length === Math.round(0.8 * 48000) && !AC;`));
   await unlock();
+  const boot = await p.ev(`[smpBusVol, MIX_CH[4].get(), document.getElementById('mxT4').style.top, SMP.state.bus.vol, SMP.state.bus.hi].join()`);
+  ok('the bus volume is read at boot, before the engine exists: the mixer fader is already in place', boot === '70,70,30%,70,6', boot);
   yes('and it plays', await run(p, `SMP.play(0); await __w(250); return (await __peak(FX.ports('sampler').tap, 150)) > 0.05;`));
+  yes('the saved EQ is on the bus when it is built', await p.ev(`SMP._nodes.eq.hi.gain.value === 6 && Math.abs(SMP._nodes.vol.gain.value - v2g(70)) < 1e-6`));
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');
   yes('a pad whose audio is gone is emptied and named', await run(p, `await SMP.ready; return SMP.missing.length === 1 && SMP.missing[0] === 0 && SMP.state.pads[0].id === null;`));

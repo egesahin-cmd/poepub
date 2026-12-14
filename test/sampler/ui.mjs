@@ -206,6 +206,24 @@ try {
       shut: !document.querySelector('.smp-menu'), says: (document.querySelector('.smp-screen .smp-note') || {}).textContent, s: q.s };`);
   ok('EXPORT WAV hands over S to E as a WAV file named after the pad', wv.name === 'hum.wav' && wv.riff === 'RIFF' && wv.sr === wv.srWant && wv.ch === wv.chWant && wv.bytes === wv.want && wv.s > 0.4 && wv.shut === true && wv.says === 'Exported hum.wav', wv);
 
+  /* ── BUS page: the fader, the EQ and the three sends ── */
+  const bp = await p.ev(`(function(){ SMPUI.select(0); SMPUI.page('bus'); var o = {};
+    o.names = [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-top')).map(function(e){ return e.textContent; }).join();
+    o.vals = [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-lbl')).map(function(e){ return e.textContent; }).join();
+    o.live = !document.querySelector('.smp-pg[data-p="bus"]').classList.contains('smp-soon') && document.querySelector('.smp-pg.on').dataset.p === 'bus';
+    o.units = ['drive', 'comp', 'verb'].every(function (u) { return !!document.querySelector('.smp-screen .smk.u-' + u); }); return o; })()`);
+  ok('BUS has VOL LO MID HI and the three sends, in their units', bp.names === 'VOL,LO,MID,HI,DRIVE,COMP,REV' && bp.vals === '80,0 dB,0 dB,0 dB,0,0,0' && bp.live === true && bp.units === true, bp);
+  await p.drag('.smk[data-k="vol"]', 0, 32);
+  await p.drag('.smk[data-k="mid"]', 0, -40);
+  await p.drag('.smk[data-k="verb"]', 0, -48);
+  const bk = await p.ev(`(function(){ var i = MIX_CH.findIndex(function (c) { return c.key === 'sampler'; });
+    var o = { vol: [smpBusVol, SMP.state.bus.vol, document.getElementById('mxT' + i).style.top].join(), mid: SMP.state.bus.mid, verb: FX.amt('verb', 'sampler'), mixKnob: FX.knobOf('verb', 'sampler').get(),
+      txt: [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-lbl')).map(function(e){ return e.textContent; }).join() };
+    FX.setAmt('drive', 'sampler', 25); updMix(i, 90); SMPUI.render(); o.back = [SMPUI.knobs.bus.drive.get(), SMPUI.knobs.bus.vol.get()].join();
+    FX.setAmt('drive', 'sampler', 0); FX.setAmt('verb', 'sampler', 0); SMP.setBus('mid', 0); SMP.setBus('vol', 80); return o; })()`);
+  ok('BUS knobs write the bus, the mixer fader and the mixer send knobs', bk.vol === '60,60,40%' && bk.mid === 6 && bk.verb === 30 && bk.mixKnob === 30 && bk.txt === '60,0 dB,+6 dB,0 dB,0,0,30', bk);
+  ok('and what the mixer changes is on the BUS page when it is next drawn', bk.back === '25,90', bk);
+
   ok('edits survive a reload', await run(p, `SMP.set(0, 'pitch', -7); await SMP.savePad(10, __sine(0.2, 200, 8000), { name: 'a' }); await SMP.savePad(11, __sine(0.2, 300, 8000), { name: 'b' });
     await SMPS.delAudio(SMP.state.pads[10].id); await SMPS.delAudio(SMP.state.pads[11].id); SMPUI.select(0); SMPS.flush(); return true;`) &&
     (await p.load('/'), await until('reloaded', p, `typeof SMP === 'object' && typeof SMPUI === 'object'`), await p.ev(HELPERS), await run(p, `await SMP.ready; return SMP.state.pads[0].pitch === -7 && SMP.state.pads[0].hold === true;`)));
@@ -229,9 +247,9 @@ try {
   await s.load('/'); await until('small phone: reloaded', s, `typeof SMP === 'object' && typeof SMPUI === 'object'`);
   await s.ev(`try{dismissLanding()}catch(e){}; switchTab('sampler'); 1`);
   await run(s, `await SMP.ready; SMPUI.select(0); return true;`);
-  for (const pg of ['pad', 'env']) {
+  for (const pg of ['pad', 'env', 'bus']) {
     ok(pg + ' page fits the 110 px screen', await s.ev(`SMPUI.select(0); SMPUI.page('${pg}'); (function(){ var sc = document.querySelector('.smp-screen').getBoundingClientRect(), ks = [].slice.call(document.querySelectorAll('.smp-screen .smk'));
-      return sc.height === 110 && ks.length === 4 && ks.every(function(k, i){ var r = k.getBoundingClientRect(); return r.top >= sc.top && r.bottom <= sc.bottom && r.left >= sc.left && r.right <= sc.right && (i === 0 || r.left >= ks[i - 1].getBoundingClientRect().right); }); })()`));
+      return sc.height === 110 && ks.length === ${pg === 'bus' ? 7 : 4} && ks.every(function(k, i){ var r = k.getBoundingClientRect(); return r.top >= sc.top && r.bottom <= sc.bottom && r.left >= sc.left && r.right <= sc.right && (i === 0 || r.left >= ks[i - 1].getBoundingClientRect().right); }); })()`));
   }
   await s.tap('.smp-dots');
   yes('the menu fits the small phone', await s.ev(`(function(){ var m = document.querySelector('.smp-menu'); if (!m) return 'no menu'; var r = m.getBoundingClientRect();

@@ -131,6 +131,9 @@ var SMPC = (function () {
     return { s: Math.max(0, first / sr - TRIM.pad), e: Math.min(n / sr, (last + 1) / sr + TRIM.pad) };
   }
 
+  /* The bus EQ: three fixed bands, each +-`range` dB. */
+  var EQ = { lo: { type: 'lowshelf', f: 200 }, mid: { type: 'peaking', f: 1000, q: 0.7 }, hi: { type: 'highshelf', f: 4000 }, range: 12 };
+
   /* ── knobs to units ───────────────────────────────────────────────────────
      Pad settings are stored as knob positions; these are what they mean. */
   function rate(pitch, fine) { return Math.pow(2, (pitch * 100 + fine) / 1200); }
@@ -186,6 +189,7 @@ var SMPC = (function () {
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
+    EQ: EQ,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav
   };
 })();

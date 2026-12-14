@@ -3,8 +3,10 @@
 
    Every hit is a native AudioBufferSourceNode on the app's one AudioContext:
      source -> vg (the voice's own gain) -> the pad's strip (lp -> hp -> pv)
-            -> sum -> vol -> fxTap('sampler')
+            -> sum -> nzIn -> rfIn -> EQ (lo, mid, hi) -> vol -> fxTap('sampler')
    A pad is one voice: a new hit fades the one before it in 5 ms.
+   nzIn and rfIn are where NOISIFY and the ratio filter stand; after fxTap the sampler is an
+   ordinary FX channel (COMP insert, sends to DRIVE and REVERB, the master bus).
 
    What a voice does comes from the pad's settings at the moment of the hit:
      pitch, fine, bend   the source's playbackRate, gliding in from BEND semitones away
@@ -27,6 +29,7 @@ var SMP = (function () {
   var CUT = { tc: 0.0017, tail: 0.02 };      /* a 5 ms fade (three time constants), source stopped 20 ms on */
   var STOP = { tc: 0.01, tail: 0.05 };       /* stop-all: 30 ms */
   var state = SMPS.loadState();
+  if (typeof smpBusVol === 'number') state.bus.vol = smpBusVol;   /* the mixer's fader may have moved before this file arrived */
   var buffers = [], revs = [], voices = [], litN = [], waking = [];
   var missing = [];                           /* pads emptied at load: their audio was gone */
   var unread = [];                            /* pads whose audio could not be read this visit (storage refused) */
@@ -36,7 +39,10 @@ var SMP = (function () {
 
   function fire(list, a, b) { for (var i = 0; i < list.length; i++) { try { list[i](a, b); } catch (e) {} } }
   function changed() { fire(changeCbs); }
-  function save() { SMPS.saveState(state); }
+  /* The bus volume's one home is the inline global smpBusVol (the mixer reads it before this file
+     exists); the saved settings carry a copy. */
+  function busVol() { return typeof smpBusVol === 'number' ? smpBusVol : state.bus.vol; }
+  function save() { state.bus.vol = busVol(); SMPS.saveState(state); }
   function noop() {}
   function now() { return typeof AC !== 'undefined' && AC ? AC.currentTime : 0; }
 
@@ -86,12 +92,50 @@ var SMP = (function () {
   /* ── graph ── */
   function graph() {
     if (nodes) return nodes;
-    var c = getAC(), sum = c.createGain(), vol = c.createGain();
-    vol.gain.value = v2g(state.bus.vol);
-    sum.connect(vol);
+    var c = getAC(), sum = c.createGain(), nzIn = c.createGain(), rfIn = c.createGain(), vol = c.createGain(), eq = {};
+    ['lo', 'mid', 'hi'].forEach(function (k) {
+      var d = SMPC.EQ[k], f = c.createBiquadFilter();
+      f.type = d.type; f.frequency.value = d.f; if (d.q) f.Q.value = d.q;
+      f.gain.value = state.bus[k];
+      eq[k] = f;
+    });
+    vol.gain.value = v2g(busVol());
+    sum.connect(nzIn); nzIn.connect(rfIn); rfIn.connect(eq.lo);
+    eq.lo.connect(eq.mid); eq.mid.connect(eq.hi); eq.hi.connect(vol);
     fxTap('sampler', vol);
-    nodes = { sum: sum, vol: vol, strips: [] };
+    nodes = { sum: sum, nzIn: nzIn, rfIn: rfIn, eq: eq, vol: vol, strips: [] };
     return nodes;
+  }
+  /* Is anything of the sampler's passing through the bus right now? */
+  function sounding() {
+    if (aud) return true;
+    for (var i = 0; i < N; i++) if (voices[i].length) return true;
+    return false;
+  }
+  /* The fader and the EQ onto the bus: glided while something sounds, written outright when not
+     (see put(): Chrome leaves a silent node's timeline standing). */
+  function applyBus(hard) {
+    if (!nodes) return;
+    var glide = !hard && sounding();
+    put(nodes.vol.gain, v2g(busVol()), glide);
+    put(nodes.eq.lo.gain, state.bus.lo, glide); put(nodes.eq.mid.gain, state.bus.mid, glide); put(nodes.eq.hi.gain, state.bus.hi, glide);
+  }
+  /* One bus setting: vol 0..100, or lo / mid / hi in dB. The mixer's fader shows the same number. */
+  function setBus(key, v) {
+    v = +v;
+    if (!isFinite(v)) return;
+    if (key === 'vol') {
+      v = Math.max(0, Math.min(100, Math.round(v)));
+      state.bus.vol = v;
+      if (typeof smpBusVol === 'number') smpBusVol = v;
+      if (typeof MIX_CH !== 'undefined' && typeof setMixV === 'function') {
+        for (var i = 0; i < MIX_CH.length; i++) if (MIX_CH[i].key === 'sampler') { try { setMixV(i, v); } catch (e) {} }
+      }
+    } else if (key === 'lo' || key === 'mid' || key === 'hi') {
+      state.bus[key] = Math.max(-SMPC.EQ.range, Math.min(SMPC.EQ.range, v));
+    } else return;
+    applyBus();
+    save(); changed();
   }
   /* A pad's strip is made on its first hit and kept. */
   function strip(pad) {
@@ -184,6 +228,7 @@ var SMP = (function () {
       if (on.length) { on.forEach(function (x) { end(x, at, CUT); }); return; }
     }
     var st = strip(pad);
+    if (!sounding()) applyBus(true);                         /* the bus was silent: no glide may be left over on it */
     if (!voices[pad].length) applyStrip(pad, true);          /* nothing of this pad is sounding: no glide may be left over */
     voices[pad].forEach(function (x) { end(x, at, CUT); });  /* a pad is one voice */
     var src = c.createBufferSource(), vg = c.createGain(), g = vg.gain;
@@ -373,6 +418,7 @@ var SMP = (function () {
     function go() {
       if (a.dead) return;
       var g = graph(), src = c.createBufferSource(), vg = c.createGain(), at = c.currentTime;
+      if (!a.src) { var quiet = true; for (var i = 0; i < N; i++) if (voices[i].length) quiet = false; if (quiet) applyBus(true); }
       var from = Math.max(0, Math.min(s, buffer.duration)), dur = Math.max(0.005, Math.min(e, buffer.duration) - from);
       src.buffer = buffer; src.connect(vg); vg.connect(g.sum);
       src.start(at, from, dur);
@@ -393,7 +439,7 @@ var SMP = (function () {
     get _nodes() { return nodes; },
     buffers: buffers, ready: ready, missing: missing, unread: unread,
     play: play, release: release, stopAll: stopAll, audition: audition,
-    savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set,
+    savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus,
     save: save,
     onHeard: function (cb) { heardCbs.push(cb); },
     onChange: function (cb) { changeCbs.push(cb); },

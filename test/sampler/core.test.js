@@ -69,3 +69,9 @@ test('lasts: how long S to E takes to play when the pitch glides in', () => {
   const U = C.lasts(1, 1, 0.5, 0.1);                           // starts an octave down: takes longer
   assert.ok(U > 1 && U < 2); assert.ok(Math.abs(content(U, 1, 0.5, 0.1) - 1) < 1e-9);
 });
+
+test('the bus EQ: three fixed bands, 12 dB either way', () => {
+  assert.deepEqual(C.EQ, { lo: { type: 'lowshelf', f: 200 }, mid: { type: 'peaking', f: 1000, q: 0.7 }, hi: { type: 'highshelf', f: 4000 }, range: 12 });
+  const s = C.normalize(JSON.stringify({ bus: { vol: 140, lo: -30, mid: 5, hi: 'x' } }));
+  assert.deepEqual(s.bus, { vol: 100, lo: -12, mid: 5, hi: 0 });
+});

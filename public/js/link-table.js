@@ -323,6 +323,7 @@
     if (u.inert) return;
     MIX_CH.forEach(function (ch) {
       if (ch.master && !u.master) return;
+      if (ch.key === 'sampler') return;                      // SAMPLER belongs to the one phone it is switched on for: nothing of it is a row
       setting('fx.' + u.key + '.' + ch.key, function () { return FX.amt(u.key, ch.key); }, function (v) { FX.setAmt(u.key, ch.key, v); });
     });
   });
