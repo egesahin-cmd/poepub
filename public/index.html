@@ -6390,7 +6390,7 @@ switchTab('birdbox');
    everything above (async=false keeps the order). */
 if(smpOn)(function(){
   var l=document.createElement('link');l.rel='stylesheet';l.href='css/sampler.css';document.head.appendChild(l);
-  ['sampler-core','sampler-ui'].forEach(function(n){var s=document.createElement('script');s.src='js/'+n+'.js';s.async=false;document.body.appendChild(s);});
+  ['sampler-core','sampler-store','sampler-ui'].forEach(function(n){var s=document.createElement('script');s.src='js/'+n+'.js';s.async=false;document.body.appendChild(s);});
 })();
 </script>
 </body>
