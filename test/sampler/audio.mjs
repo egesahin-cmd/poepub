@@ -77,8 +77,65 @@ try {
   ok('a sound not yet on a pad can be auditioned on the sampler channel, and stopped', au.heard > 0.05 && au.quiet < 0.001 && au.e1 === 1, au);
   ok('an audition tells its owner once when it ends, runs out or is replaced', au.e2 === 2 && au.e3 === 3, au);
   ok('stop-all stops an audition too', au.e4 === 4 && au.after < 0.001, au);
+
+  /* ── modes, pitch and envelopes (pad 01 holds a 1 s sine at 440) ── */
+  const md = await run(p, `var w = __w, o = {}, tap = FX.ports('sampler').tap, lit = null; SMP.onHeard(function (i, on) { if (i === 0) lit = on; });
+    SMP.set(0, 'pitch', 12); SMP.play(0); await w(150); o.f12 = __freq(tap); await w(500); o.octave = SMP._voices(0); SMP.set(0, 'pitch', 0);     // 1 s an octave up lasts 0.5 s
+    SMP.set(0, 'dec', 0); SMP.play(0); await w(120); o.decayed = await __peak(tap, 100); o.decVoices = SMP._voices(0); SMP.set(0, 'dec', 100);
+    SMP.set(0, 'hold', true); SMP.play(0); await w(100); o.held = SMP._voices(0); SMP.release(0); await w(200); o.let = SMP._voices(0); SMP.set(0, 'hold', false);
+    SMP.set(0, 'loop', true); SMP.play(0); SMP.release(0); await w(1300); o.looping = SMP._voices(0); o.loopLit = lit;                             // a lifted finger does not stop a latched loop
+    SMP.play(0); await w(120); o.tapStops = SMP._voices(0); o.stopLit = lit;
+    SMP.play(0); await w(80); SMP.set(0, 'loop', false); await w(120); o.offStops = SMP._voices(0); return o;`);
+  ok('+12 semitones is an octave up and halves the length', Math.abs(md.f12 - 880) < 16 && md.octave === 0, md);
+  ok('DECAY at its shortest is silent after 120 ms, and its voice is over', md.decayed < 0.005 && md.decVoices === 0, md);
+  ok('HOLD plays while held and lets go on release', md.held === 1 && md.let === 0, md);
+  ok('LOOP latches and stays lit; the next tap stops it', md.looping === 1 && md.loopLit === true && md.tapStops === 0 && md.stopLit === false, md);
+  ok('switching LOOP off stops a latched loop', md.offStops === 0, md);
+  const ev = await run(p, `var w = __w, o = {}, tap = FX.ports('sampler').tap;
+    SMP.set(0, 'att', 50); SMP.play(0); o.early = await __peak(tap, 60); await w(260); o.full = await __peak(tap, 100); SMP.stopAll(); SMP.set(0, 'att', 0); await w(100);
+    SMP.set(0, 'hold', true); SMP.set(0, 'dec', 50); SMP.play(0); await w(100); SMP.release(0); await w(120); o.tail = SMP._voices(0); o.tailPk = await __peak(tap, 40); await w(500); o.tailEnd = SMP._voices(0);
+    SMP.set(0, 'dec', 100); SMP.play(0, null, AC.currentTime + 0.1); await w(300); o.offHold = SMP._voices(0); SMP.set(0, 'hold', false);
+    SMP.play(0, null, AC.currentTime + 0.1); await w(300); o.offShot = SMP._voices(0); SMP.stopAll(); await w(100); return o;`);
+  ok('ATTACK fades the sound in', ev.full > 0.05 && ev.early < ev.full * 0.5, ev);
+  ok('with HOLD on, DECAY is the release: the sound rings on after the finger lifts, then ends', ev.tail === 1 && ev.tailPk > 0.002 && ev.tailEnd === 0, ev);
+  ok('a release time given with the hit lets go of a HOLD pad by itself; a one-shot ignores it', ev.offHold === 0 && ev.offShot === 1, ev);
+  yes('a HOLD loop hit while the phone had taken the audio away, and let go before it came back, is not left sounding', await run(p, `SMP.set(0, 'hold', true); SMP.set(0, 'loop', true);
+    await AC.suspend(); SMP.play(0); SMP.release(0); await __w(300); var n = SMP._voices(0), st = AC.state; SMP.stopAll(); SMP.set(0, 'hold', false); SMP.set(0, 'loop', false); await __w(100);
+    return st === 'running' && n === 0;`));
+  const pt = await run(p, `var w = __w, o = {}, tap = FX.ports('sampler').tap;
+    SMP.set(0, 'loop', true); SMP.play(0); await w(150); o.f0 = __freq(tap); SMP.set(0, 'pitch', 12); await w(150); o.f1 = __freq(tap);
+    SMP.set(0, 'pitch', 0); SMP.set(0, 'fine', 50); await w(150); o.f2 = __freq(tap); SMP.set(0, 'fine', 0); SMP.play(0); await w(120); o.stopped = SMP._voices(0);
+    SMP.set(0, 'bend', 12); SMP.set(0, 'bendT', 60); SMP.play(0); await w(40); o.b0 = __freq(tap); await w(700); o.b1 = __freq(tap);
+    SMP.play(0); SMP.set(0, 'bend', 0); SMP.set(0, 'bendT', 30); SMP.set(0, 'loop', false); await w(100); return o;`);
+  ok('PITCH and FINE move a loop that is already sounding', Math.abs(pt.f0 - 440) < 8 && Math.abs(pt.f1 - 880) < 16 && Math.abs(pt.f2 - 440 * Math.pow(2, 50 / 1200)) < 6 && pt.stopped === 0, pt);
+  ok('BEND starts the sound away from its pitch and glides in', pt.b0 > 520 && Math.abs(pt.b1 - 440) < 8, pt);
+  const tn = await run(p, `var w = __w, o = {}, tap = FX.ports('sampler').tap, st = SMP._nodes.strips[0];
+    SMP.play(0); await w(150); o.flat = await __peak(tap, 80); SMP.set(0, 'tone', -100); await w(200); o.dark = await __peak(tap, 80); o.lp = st.lp.frequency.value;
+    SMP.stopAll(); await w(150); SMP.set(0, 'tone', 100); o.hp = st.hp.frequency.value; o.lpBack = st.lp.frequency.value; SMP.set(0, 'vol', 20); o.pv = [st.pv.gain.value, v2g(20)];
+    await SMP.savePad(0, __sine(1, 440, 48000), { name: 'sine' }); o.fresh = [st.lp.frequency.value, st.hp.frequency.value, st.pv.gain.value, v2g(80)]; return o;`);
+  ok('TONE left closes a low-pass on the pad, right opens a high-pass', tn.dark < tn.flat * 0.6 && Math.abs(tn.lp - 200) < 20 && Math.abs(tn.hp - 4000) < 1 && Math.abs(tn.lpBack - 20000) < 1 && Math.abs(tn.pv[0] - tn.pv[1]) < 1e-6, tn);
+  ok('a replaced pad starts flat and at its own volume, not at the old pad\'s', Math.abs(tn.fresh[0] - 20000) < 1 && Math.abs(tn.fresh[1] - 20) < 1e-3 && Math.abs(tn.fresh[2] - tn.fresh[3]) < 1e-6, tn);
+  const rv = await run(p, `var w = __w, o = {}, tap = FX.ports('sampler').tap, sr = 48000;
+    var b = new AudioBuffer({ length: sr, numberOfChannels: 2, sampleRate: sr });                                   // silent first half, a sine in the second
+    for (var c = 0; c < 2; c++) { var d = b.getChannelData(c); for (var i = sr / 2; i < sr; i++) d[i] = 0.5 * Math.sin(2 * Math.PI * 440 * i / sr); }
+    await SMP.savePad(1, b, { name: 'late' });
+    SMP.play(1); o.fwd = await __peak(tap, 200); SMP.stopAll(); await w(150);
+    var m0 = SMP.mem(); o.set = SMP.set(1, 'rev', true); var r = SMP._rev(1), src = SMP.buffers[1].getChannelData(1), q = SMP.state.pads[1], s = Math.round(q.s * sr), e = Math.round(q.e * sr);
+    o.copy = !!r && r.numberOfChannels === 2 && r.length === e - s && Math.abs(r.getChannelData(1)[0] - src[e - 1]) < 1e-6 && Math.abs(r.getChannelData(1)[e - s - 1] - src[s]) < 1e-6; o.revMem = SMP.mem() - m0;
+    SMP.play(1); o.back = await __peak(tap, 200); SMP.stopAll(); await w(150);
+    SMP.set(1, 'e', 0.8); o.follows = SMP._rev(1) !== r && SMP._rev(1).length === Math.round(SMP.state.pads[1].e * sr) - Math.round(SMP.state.pads[1].s * sr);
+    await SMP.copyPad(1, 2); var m1 = SMP.mem(); o.shared = SMP._rev(2) === SMP._rev(1) && SMP.state.pads[2].rev === true && m1 === m0 + SMP._rev(1).length * 8;
+    await SMP.clearPad(2); o.cleared = SMP._rev(2) === null && !!SMP._rev(1) && SMP.mem() === m1;
+    SMP.set(1, 'rev', false); o.dropped = SMP._rev(1) === null && SMP.mem() === m0;
+    var cap = SMPC.LIM.mem; SMPC.LIM.mem = SMP.mem() + 10; o.full = SMP.set(1, 'rev', true); o.fullState = [SMP.state.pads[1].rev, SMP._rev(1)]; SMPC.LIM.mem = cap;
+    SMP.set(1, 'rev', true); return o;`);
+  ok('REV is a reversed copy of S to E, counted in memory, dropped when off', rv.copy === true && rv.revMem === 48000 * 2 * 4 && rv.dropped === true, rv);
+  ok('a REV pad plays backwards', rv.fwd < 0.01 && rv.back > 0.05, rv);
+  ok('the reversed copy follows S and E, is shared by a copied pad, and goes when a pad is cleared', rv.follows === true && rv.shared === true && rv.cleared === true, rv);
+  ok('REV is refused, and says why, when the copy would not fit in memory', !!rv.full && rv.full.ok === false && rv.full.why === 'mem' && rv.fullState[0] === false && rv.fullState[1] === null, rv);
   await p.load('/'); await ready('reloaded with a saved pad');
   yes('a saved pad is back after a reload, loaded without an audio context', await run(p, `await SMP.ready; return !!SMP.buffers[0] && !AC;`));
+  yes('a REV pad has its reversed copy again after a reload, still without an audio context', await run(p, `return !!SMP._rev(1) && SMP._rev(1).length === Math.round(0.8 * 48000) && !AC;`));
   await unlock();
   yes('and it plays', await run(p, `SMP.play(0); await __w(250); return (await __peak(FX.ports('sampler').tap, 150)) > 0.05;`));
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));

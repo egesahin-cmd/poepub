@@ -47,5 +47,12 @@ window.__wavFile = function (b, name) {
   var ch = []; for (var c = 0; c < b.numberOfChannels; c++) ch.push(b.getChannelData(c));
   return new File([SMPC.wav(ch, b.sampleRate)], name, { type: 'audio/wav' });
 };
+/* the pitch at a node right now: rising zero crossings over one analyser window */
+window.__freq = function (node) {
+  var an = __an(node), buf = new Float32Array(an.fftSize), n = 0, first = -1, last = -1;
+  an.getFloatTimeDomainData(buf);
+  for (var i = 1; i < buf.length; i++) if (buf[i - 1] < 0 && buf[i] >= 0) { n++; if (first < 0) first = i; last = i; }
+  return n > 1 ? (n - 1) * AC.sampleRate / (last - first) : 0;
+};
 window.__w = function (ms) { return new Promise(function (f) { setTimeout(f, ms); }); };
 1`;

@@ -131,6 +131,29 @@ var SMPC = (function () {
     return { s: Math.max(0, first / sr - TRIM.pad), e: Math.min(n / sr, (last + 1) / sr + TRIM.pad) };
   }
 
+  /* ── knobs to units ───────────────────────────────────────────────────────
+     Pad settings are stored as knob positions; these are what they mean. */
+  function rate(pitch, fine) { return Math.pow(2, (pitch * 100 + fine) / 1200); }
+  function attMs(p) { return 2000 * Math.pow(p / 100, 3); }                       /* 0 .. 2 s, fine at the short end */
+  function decMs(p) { return p >= 100 ? Infinity : 10 * Math.pow(400, p / 99); }  /* 10 ms .. 4 s, then FULL */
+  function bendMs(p) { return 5 * Math.pow(400, p / 100); }                       /* 5 ms .. 2 s */
+  /* One knob: left of centre closes a low-pass (20 kHz down to 200 Hz), right opens a high-pass (20 Hz up to 4 kHz). */
+  function tone(v) {
+    return { lp: 20000 * Math.pow(0.01, Math.max(0, -v) / 100), hp: 20 * Math.pow(200, Math.max(0, v) / 100) };
+  }
+  /* How long `dur` seconds of sample take to play when the rate starts at r0 and settles to r
+     with time constant tau (the pitch envelope). Sample played by time T is
+     r*T + (r0 - r)*tau*(1 - e^(-T/tau)); that has no closed inverse, so it is bisected. */
+  function lasts(dur, r, r0, tau) {
+    if (r0 === r || !(tau > 0)) return dur / r;
+    var lo = 0, hi = dur / Math.min(r, r0), mid;
+    for (var i = 0; i < 60; i++) {
+      mid = (lo + hi) / 2;
+      if (r * mid + (r0 - r) * tau * (1 - Math.exp(-mid / tau)) < dur) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
   /* ── PCM ──────────────────────────────────────────────────────────────────
      Audio is stored as 16-bit PCM (a quarter of the float size on disk). */
   function toPcm16(f) {
@@ -162,6 +185,7 @@ var SMPC = (function () {
     PADS: PADS, BLUE: BLUE, PAGES: PAGES, FITS: FITS, SRCS: SRCS, LIM: LIM,
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
+    rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav
   };
 })();

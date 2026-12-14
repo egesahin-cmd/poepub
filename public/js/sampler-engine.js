@@ -6,6 +6,14 @@
             -> sum -> vol -> fxTap('sampler')
    A pad is one voice: a new hit fades the one before it in 5 ms.
 
+   What a voice does comes from the pad's settings at the moment of the hit:
+     pitch, fine, bend   the source's playbackRate, gliding in from BEND semitones away
+     att, dec            the voice gain: fade in, then (a one-shot) fade out
+     hold                plays until release(); DECAY is then the release time
+     loop                repeats S..E; without HOLD it latches and the next tap stops it
+     rev                 plays a reversed copy of S..E, kept beside the pad's buffer
+     tone, vol           the pad's strip, shared by all its voices
+
    Saved pads are loaded at boot WITHOUT creating the AudioContext (buffers are
    made with `new AudioBuffer`), so nothing here wakes audio until a pad is hit.
 
@@ -19,12 +27,12 @@ var SMP = (function () {
   var CUT = { tc: 0.0017, tail: 0.02 };      /* a 5 ms fade (three time constants), source stopped 20 ms on */
   var STOP = { tc: 0.01, tail: 0.05 };       /* stop-all: 30 ms */
   var state = SMPS.loadState();
-  var buffers = [], voices = [], litN = [], waking = [];
+  var buffers = [], revs = [], voices = [], litN = [], waking = [];
   var missing = [];                           /* pads emptied at load: their audio was gone */
   var unread = [];                            /* pads whose audio could not be read this visit (storage refused) */
   var nodes = null, api;
   var heardCbs = [], changeCbs = [];
-  for (var i0 = 0; i0 < N; i0++) { buffers.push(null); voices.push([]); litN.push(0); waking.push(false); }
+  for (var i0 = 0; i0 < N; i0++) { buffers.push(null); revs.push(null); voices.push([]); litN.push(0); waking.push(0); }
 
   function fire(list, a, b) { for (var i = 0; i < list.length; i++) { try { list[i](a, b); } catch (e) {} } }
   function changed() { fire(changeCbs); }
@@ -49,9 +57,31 @@ var SMP = (function () {
   })).then(function () {
     /* pads that share one sample (COPY) share one buffer */
     for (var i = 0; i < N; i++) for (var j = 0; j < i; j++) if (buffers[i] && state.pads[i].id === state.pads[j].id && buffers[j]) { buffers[i] = buffers[j]; break; }
+    /* REV pads get their reversed copy back: plain buffers, so still no audio context */
+    for (var k = 0; k < N; k++) {
+      if (!buffers[k] || !state.pads[k].rev) continue;
+      for (var m = 0; m < k && !revs[k]; m++) if (revs[m] && buffers[m] === buffers[k] && state.pads[m].s === state.pads[k].s && state.pads[m].e === state.pads[k].e) revs[k] = revs[m];
+      if (!revs[k]) makeRev(k);
+    }
     if (missing.length) { missing.sort(function (a, b) { return a - b; }); save(); }
     changed();
   });
+
+  /* S and E as the engine uses them: inside the sound, E after S. */
+  function span(buf, p) {
+    var e = Math.min(p.e > 0 ? p.e : buf.duration, buf.duration), s = Math.max(0, Math.min(p.s, e - 0.005));
+    return { s: s, e: e };
+  }
+  function reversed(buf, s, e) {
+    var sr = buf.sampleRate, i1 = Math.max(1, Math.min(buf.length, Math.round(e * sr))), i0 = Math.max(0, Math.min(i1 - 1, Math.round(s * sr))), n = i1 - i0;
+    var out = new AudioBuffer({ length: n, numberOfChannels: buf.numberOfChannels, sampleRate: sr });
+    for (var c = 0; c < buf.numberOfChannels; c++) {
+      var a = buf.getChannelData(c), d = out.getChannelData(c);
+      for (var k = 0; k < n; k++) d[k] = a[i1 - 1 - k];
+    }
+    return out;
+  }
+  function makeRev(pad) { var sp = span(buffers[pad], state.pads[pad]); revs[pad] = reversed(buffers[pad], sp.s, sp.e); }
 
   /* ── graph ── */
   function graph() {
@@ -69,12 +99,26 @@ var SMP = (function () {
     if (s) return s;
     var c = AC;
     s = { lp: c.createBiquadFilter(), hp: c.createBiquadFilter(), pv: c.createGain() };
-    s.lp.type = 'lowpass'; s.lp.frequency.value = 20000; s.lp.Q.value = 0;
-    s.hp.type = 'highpass'; s.hp.frequency.value = 20; s.hp.Q.value = 0;
-    s.pv.gain.value = v2g(state.pads[pad].vol);
+    s.lp.type = 'lowpass'; s.lp.Q.value = 0;
+    s.hp.type = 'highpass'; s.hp.Q.value = 0;
     s.lp.connect(s.hp); s.hp.connect(s.pv); s.pv.connect(g.sum);
     g.strips[pad] = s;
+    applyStrip(pad, true);
     return s;
+  }
+  /* TONE and VOL onto the pad's strip. While the pad is heard they glide (no zipper noise).
+     While it is silent, or when `hard`, they are written outright: Chrome does not run the
+     timeline of a node nothing is passing through, so a glide left on a silent strip would
+     finish under the next hit instead. */
+  function put(param, v, glide) {
+    if (glide) { param.setTargetAtTime(v, now(), 0.02); return; }
+    param.cancelScheduledValues(0); param.value = v;
+  }
+  function applyStrip(pad, hard) {
+    var s = nodes && nodes.strips[pad];
+    if (!s) return;
+    var p = state.pads[pad], tn = SMPC.tone(p.tone), glide = !hard && voices[pad].length > 0;
+    put(s.lp.frequency, tn.lp, glide); put(s.hp.frequency, tn.hp, glide); put(s.pv.gain, v2g(p.vol), glide);
   }
 
   /* ── lights: a pad is lit while a voice of it is heard ── */
@@ -110,35 +154,83 @@ var SMP = (function () {
     try { v.vg.disconnect(); } catch (e) {}
     unlight(v);
   }
-  /* Fade a voice out from `at` and stop its source `f.tail` later. */
+  /* Fade a voice out from `at` and stop its source `f.tail` later. Whatever the envelope was
+     doing at `at` (half-way up an attack, say) is where the fade starts from. */
   function end(v, at, f) {
     if (v.dead || v.until <= at) return;
+    var g = v.vg.gain;
     try {
-      v.vg.gain.cancelScheduledValues(at);
-      v.vg.gain.setTargetAtTime(0, at, f.tc);
+      if (g.cancelAndHoldAtTime) g.cancelAndHoldAtTime(at); else g.cancelScheduledValues(at);
+      g.setTargetAtTime(0, at, f.tc);
       v.src.stop(at + f.tail);
     } catch (e) {}
     v.until = at + f.tail;
+  }
+  /* Let go of a voice at `at`. With DECAY below FULL the sound rings out over that time;
+     at FULL there is no tail to give it, and it is cut. */
+  function rel(v, at) {
+    if (v.dead || v.until <= at || (v.relAt != null && v.relAt <= at)) return;
+    v.relAt = at;
+    var d = SMPC.decMs(state.pads[v.pad].dec) / 1000;
+    end(v, at, isFinite(d) ? { tc: d / 3, tail: d * 2 } : CUT);
   }
   function start(pad, t, tOff, o) {
     var buf = buffers[pad], p = state.pads[pad];
     if (!buf) return;                                        /* cleared while the context was waking */
     var c = AC, t0 = c.currentTime, at = t == null || t < t0 ? t0 : t;
-    voices[pad].forEach(function (v) { end(v, at, CUT); });  /* a pad is one voice */
-    var st = strip(pad), src = c.createBufferSource(), vg = c.createGain();
-    var e = Math.min(p.e > 0 ? p.e : buf.duration, buf.duration), s = Math.max(0, Math.min(p.s, e - 0.005)), dur = e - s;
+    var latch = p.loop && !p.hold && tOff == null;
+    if (latch) {                                             /* a latched loop: the next tap stops it and starts nothing */
+      var on = voices[pad].filter(function (x) { return x.latch && x.until === Infinity; });
+      if (on.length) { on.forEach(function (x) { end(x, at, CUT); }); return; }
+    }
+    var st = strip(pad);
+    if (!voices[pad].length) applyStrip(pad, true);          /* nothing of this pad is sounding: no glide may be left over */
+    voices[pad].forEach(function (x) { end(x, at, CUT); });  /* a pad is one voice */
+    var src = c.createBufferSource(), vg = c.createGain(), g = vg.gain;
+    var sp = span(buf, p), from = sp.s, dur = sp.e - sp.s;
+    if (p.rev) { if (!revs[pad]) makeRev(pad); buf = revs[pad]; from = 0; dur = buf.duration; }
     src.buffer = buf;
-    vg.gain.value = v2g(o.vol == null ? 100 : o.vol);
     src.connect(vg); vg.connect(st.lp);
-    src.start(at, s, dur);
-    vg.gain.setTargetAtTime(0, at + dur - 0.005, CUT.tc);    /* never ends on a click */
-    var v = { pad: pad, src: src, vg: vg, at: at, until: at + dur, by: o.by || null, lit: false, dead: false };
+
+    /* pitch: the rate, and the glide into it from BEND semitones away */
+    var tune = o.tune || 0, r = SMPC.rate(p.pitch + tune, p.fine), r0 = r * Math.pow(2, p.bend / 12), tau = SMPC.bendMs(p.bendT) / 3000;
+    src.playbackRate.value = r0;
+    if (r0 !== r) src.playbackRate.setTargetAtTime(r, at, tau);
+
+    /* how long it sounds: a loop until it is stopped, anything else until E */
+    var fin = p.loop ? Infinity : at + SMPC.lasts(dur, r, r0, tau);
+    /* the fade into E: 5 ms, or earlier when the length is only an estimate (the browser applies a
+       gliding rate block by block). Never more than the last quarter of a very short sound. */
+    var guard = Math.min(r0 !== r ? 0.013 : 0.005, (fin - at) / 4);
+    var level = v2g(o.vol == null ? 100 : o.vol), att = SMPC.attMs(p.att) / 1000, dec = SMPC.decMs(p.dec) / 1000;
+
+    /* amp: fade in, then (a one-shot only) fade out; whatever happens, never end on a click */
+    var top = at + att, peak = level, stopAt = null;
+    if (top > fin - guard) { top = fin - guard; peak = level * (top - at) / att; }   /* shorter than its own attack */
+    if (att > 0) { g.value = 0; g.setValueAtTime(0, at); g.linearRampToValueAtTime(peak, top); } else g.value = level;
+    if (!p.hold && !p.loop && isFinite(dec)) {
+      g.setTargetAtTime(0, top, dec / 3);
+      if (top + dec * 2 < fin) { fin = top + dec * 2; stopAt = fin; }               /* silent long before E: stop there */
+    }
+    if (fin < Infinity && stopAt == null) g.setTargetAtTime(0, fin - guard, CUT.tc);
+
+    if (p.loop) {
+      src.loop = true;
+      if (!p.rev) { src.loopStart = sp.s; src.loopEnd = sp.e; }                    /* the reversed copy IS S..E: it loops whole */
+      src.start(at, from);
+    } else src.start(at, from, dur);
+    if (stopAt != null) src.stop(stopAt);
+
+    var v = { pad: pad, src: src, vg: vg, at: at, until: fin, by: o.by || null, lit: false, dead: false,
+              hold: p.hold, latch: latch, rev: p.rev, tune: tune, relAt: null };
     src.onended = function () { drop(v); };
     voices[pad].push(v);
     queueLight(v);
+    if ((p.hold || p.loop) && tOff != null) rel(v, Math.max(tOff, at));
     if (api._onPlay) api._onPlay(pad, at);
   }
-  /* t: a context time, or null for now. tOff: a release time (used from Task 7 on).
+  /* t: a context time, or null for now.
+     tOff: when to let go, for a HOLD or LOOP pad (TRACKER's note length); a one-shot ignores it.
      o: { vol: 0..100, tune: semitones, by: tag }, all optional. */
   function play(pad, t, tOff, o) {
     if (!(pad >= 0 && pad < N) || !buffers[pad]) return;
@@ -148,10 +240,22 @@ var SMP = (function () {
     /* The phone took the context away (a call, the lock button, another app). getAC only asks for
        it back; wait until it IS back, then sound the hit. One waiting hit per pad is enough. */
     if (waking[pad]) return;
-    waking[pad] = true;
-    c.resume().then(function () { waking[pad] = false; start(pad, null, tOff, o); }, function () { waking[pad] = false; });
+    waking[pad] = 1;
+    c.resume().then(function () {
+      var letGo = waking[pad] === 2;
+      waking[pad] = 0;
+      if (letGo && state.pads[pad].hold) return;             /* held and let go before the audio came back: nothing to play */
+      start(pad, null, tOff, o);
+    }, function () { waking[pad] = 0; });
   }
-  function release(pad, t) {}                                /* one-shots play to their end */
+  /* The finger lifted. Only HOLD voices listen: a one-shot plays out, and a latched loop waits
+     for its next tap. */
+  function release(pad, t) {
+    if (!(pad >= 0 && pad < N)) return;
+    if (waking[pad]) waking[pad] = 2;
+    var at = Math.max(t == null ? 0 : t, now());
+    voices[pad].forEach(function (v) { if (v.hold) rel(v, at); });
+  }
   function stopAll() {
     stopAudition();
     if (!nodes) return;
@@ -168,7 +272,8 @@ var SMP = (function () {
   function bytesOf(b) { return b ? SMPC.memBytes(b.length, b.numberOfChannels) : 0; }
   function mem(without) {
     var seen = [], n = 0;
-    for (var i = 0; i < N; i++) { var b = buffers[i]; if (b && i !== without && seen.indexOf(b) < 0) { seen.push(b); n += bytesOf(b); } }
+    function count(b) { if (b && seen.indexOf(b) < 0) { seen.push(b); n += bytesOf(b); } }
+    for (var i = 0; i < N; i++) if (i !== without) { count(buffers[i]); count(revs[i]); }    /* a REV pad holds its reversed copy too */
     return n;
   }
   function used(id, except) { for (var i = 0; i < N; i++) if (i !== except && state.pads[i].id === id) return true; return false; }
@@ -189,7 +294,8 @@ var SMP = (function () {
       silence(pad);
       p.id = id; p.name = String(meta.name || '').slice(0, 24); p.s = 0; p.e = buffer.duration; p.meta = m;
       state.pads[pad] = SMPC.normPad(p);
-      buffers[pad] = buffer;
+      buffers[pad] = buffer; revs[pad] = null;
+      applyStrip(pad, true);                                  /* the new sound starts flat, not with the old pad's TONE and VOL */
       var k2 = unread.indexOf(pad); if (k2 >= 0) unread.splice(k2, 1);
       forget(old, pad);
       SMPS.persist();
@@ -200,7 +306,8 @@ var SMP = (function () {
   function clearPad(pad) {
     var old = state.pads[pad].id;
     silence(pad);
-    state.pads[pad] = SMPC.pad(); buffers[pad] = null;
+    state.pads[pad] = SMPC.pad(); buffers[pad] = null; revs[pad] = null;
+    applyStrip(pad, true);
     save(); changed();
     return forget(old, pad);
   }
@@ -209,24 +316,40 @@ var SMP = (function () {
     var old = state.pads[to].id;
     silence(to);
     state.pads[to] = SMPC.normPad(JSON.parse(JSON.stringify(state.pads[from])));
-    buffers[to] = buffers[from];
+    buffers[to] = buffers[from]; revs[to] = revs[from];
+    applyStrip(to, true);
     save(); changed();
     return forget(old, to);
   }
-  /* Write one field of a pad: normalised, applied to what is sounding, saved. */
+  /* Write one field of a pad: normalised, applied to what is sounding, saved.
+     Returns { ok: true }, or { ok: false, why: 'mem' } when REV's copy would not fit (nothing changes). */
   function set(pad, key, value) {
-    var p = state.pads[pad], next = {}, k;
+    var p = state.pads[pad], b = buffers[pad], next = {}, k;
     for (k in p) next[k] = p[k];
     next[key] = value;
     next = SMPC.normPad(next);
-    var b = buffers[pad];
     if (b) {                                                 /* S and E stay inside the sound, 10 ms apart at least */
       next.e = Math.max(0.01, Math.min(next.e > 0 ? next.e : b.duration, b.duration));
       next.s = Math.max(0, Math.min(next.s, next.e - 0.01));
     }
+    var moved = next.s !== p.s || next.e !== p.e, mode = next.hold !== p.hold || next.loop !== p.loop;
+    if (b && next.rev && !p.rev) {
+      var sp = span(b, next);
+      if (mem() + SMPC.memBytes(Math.round((sp.e - sp.s) * b.sampleRate), b.numberOfChannels) > SMPC.LIM.mem) return { ok: false, why: 'mem' };
+    }
     for (k in next) p[k] = next[k];
-    if (nodes && nodes.strips[pad] && key === 'vol') nodes.strips[pad].pv.gain.setTargetAtTime(v2g(p.vol), now(), 0.02);
+    if (!p.rev) revs[pad] = null;
+    else if (b && (!revs[pad] || moved)) makeRev(pad);
+    if (key === 'vol' || key === 'tone') applyStrip(pad);
+    var t = now();
+    voices[pad].forEach(function (v) {
+      if (v.dead || v.until !== Infinity) return;            /* only a loop, which would otherwise go on as it was */
+      if (mode) { end(v, t, CUT); return; }                  /* HOLD or LOOP changed under it: nothing is left that would stop it */
+      if (moved && !v.rev) { v.src.loopStart = p.s; v.src.loopEnd = p.e; }
+      if (key === 'pitch' || key === 'fine') v.src.playbackRate.setTargetAtTime(SMPC.rate(p.pitch + v.tune, p.fine), t, 0.01);
+    });
     save(); changed();
+    return { ok: true };
   }
 
   /* ── audition ──
@@ -275,6 +398,7 @@ var SMP = (function () {
     onHeard: function (cb) { heardCbs.push(cb); },
     onChange: function (cb) { changeCbs.push(cb); },
     mem: function () { return mem(); },
+    _rev: function (pad) { return revs[pad] || null; },
     _voices: function (pad) { var t = now(); return voices[pad].filter(function (v) { return !v.dead && v.until > t; }).length; },
     _onPlay: null
   };

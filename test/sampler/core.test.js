@@ -49,3 +49,23 @@ test('wav: 16-bit PCM header', () => {
   assert.equal(b.readInt16LE(44), 0); assert.equal(b.readInt16LE(46), 0);                    // frame 1: L, R
   assert.equal(b.readInt16LE(48), 16384); assert.equal(b.readInt16LE(50), -16383);           // frame 2: L = 0.5, R = -0.5 (interleaved; halves round up)
 });
+
+test('knob mappings', () => {
+  assert.equal(C.rate(12, 0), 2); assert.ok(Math.abs(C.rate(0, 50) - Math.pow(2, 50 / 1200)) < 1e-12);
+  assert.equal(C.attMs(0), 0); assert.equal(C.attMs(100), 2000);
+  assert.equal(C.decMs(100), Infinity); assert.ok(Math.abs(C.decMs(0) - 10) < 1e-9); assert.ok(Math.abs(C.decMs(99) - 4000) < 1e-6);
+  assert.ok(Math.abs(C.bendMs(0) - 5) < 1e-9); assert.ok(Math.abs(C.bendMs(100) - 2000) < 1e-6);
+  assert.deepEqual(C.tone(0), { lp: 20000, hp: 20 });
+  assert.ok(Math.abs(C.tone(-100).lp - 200) < 1e-6); assert.ok(Math.abs(C.tone(100).hp - 4000) < 1e-6);
+  assert.equal(C.tone(-100).hp, 20); assert.equal(C.tone(100).lp, 20000);
+});
+
+test('lasts: how long S to E takes to play when the pitch glides in', () => {
+  const content = (T, r, r0, tau) => r * T + (r0 - r) * tau * (1 - Math.exp(-T / tau));
+  assert.equal(C.lasts(1, 2, 2, 0.05), 0.5);                   // no glide: length / rate
+  assert.equal(C.lasts(3, 1, 1, 0.05), 3);
+  const T = C.lasts(1, 1, 2, 0.1);                             // starts an octave up: over sooner than 1 s, later than 0.5 s
+  assert.ok(T > 0.5 && T < 1); assert.ok(Math.abs(content(T, 1, 2, 0.1) - 1) < 1e-9);
+  const U = C.lasts(1, 1, 0.5, 0.1);                           // starts an octave down: takes longer
+  assert.ok(U > 1 && U < 2); assert.ok(Math.abs(content(U, 1, 0.5, 0.1) - 1) < 1e-9);
+});
