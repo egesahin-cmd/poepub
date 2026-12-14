@@ -134,6 +134,23 @@ var SMPC = (function () {
   /* The bus EQ: three fixed bands, each +-`range` dB. */
   var EQ = { lo: { type: 'lowshelf', f: 200 }, mid: { type: 'peaking', f: 1000, q: 0.7 }, hi: { type: 'highshelf', f: 4000 }, range: 12 };
 
+  /* The ratio filter's 32 centre frequencies: fund x ratio x 2^oct, the arithmetic of NOISE's bank
+     (index.html, nsRfBuild) with no globals. `spread` is a log-space stretch about band 1, in
+     NOISE's unit (-0.2 .. 0.2). A band outside 20 Hz .. 20 kHz keeps a capped frequency and is
+     not `ok`: it is muted, never folded back. `ratios` may be null (no list selected). */
+  var RF_N = 32, RF_FMIN = 20, RF_FMAX = 20000;
+  function ratioFreqs(ratios, fund, oct, spread) {
+    var freq = [], ok = [], mul = Math.pow(2, oct || 0), f1 = ratios ? fund * ratios[0] * mul : 0;
+    for (var i = 0; i < RF_N; i++) {
+      var f0 = ratios && ratios[i] != null ? fund * ratios[i] * mul : 0;
+      var f = spread && f1 > 0 && f0 > 0 ? f1 * Math.pow(f0 / f1, 1 + spread) : f0;
+      f = Math.round(f * 100) / 100;
+      ok.push(isFinite(f) && f >= RF_FMIN && f <= RF_FMAX);
+      freq.push(isFinite(f) ? Math.max(RF_FMIN, Math.min(RF_FMAX, f)) : RF_FMAX);
+    }
+    return { freq: freq, ok: ok };
+  }
+
   /* ── knobs to units ───────────────────────────────────────────────────────
      Pad settings are stored as knob positions; these are what they mean. */
   function rate(pitch, fine) { return Math.pow(2, (pitch * 100 + fine) / 1200); }
@@ -189,7 +206,7 @@ var SMPC = (function () {
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
-    EQ: EQ,
+    EQ: EQ, ratioFreqs: ratioFreqs,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav
   };
 })();

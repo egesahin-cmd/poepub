@@ -3336,7 +3336,7 @@ function foldIntoRange(f,lo,hi){
 }
 function recomputeHarmonicPools(fundOverride){
   if(multiHarmonicIdx<0){
-    bbFreqPool=BB_FREQS.slice();bbDurPool=BB_DURS.slice();rsFreqPoolA=RS_FREQS_A.slice();rsFreqPoolB=RS_FREQS_B.slice();vtOtoBuild(fundOverride);nsRfBuild(fundOverride);return;
+    bbFreqPool=BB_FREQS.slice();bbDurPool=BB_DURS.slice();rsFreqPoolA=RS_FREQS_A.slice();rsFreqPoolB=RS_FREQS_B.slice();vtOtoBuild(fundOverride);nsRfBuild(fundOverride);if(typeof SMP!=='undefined')SMP.ratioBuild(fundOverride);return;
   }
   var ratios=HARMONIC_LISTS[multiHarmonicIdx].ratios;
   var fund=fundOverride!=null?fundOverride:multiFundamental;
@@ -3360,7 +3360,7 @@ function recomputeHarmonicPools(fundOverride){
   var rsBArr=Object.keys(rsBSet).map(Number).sort(function(a,b){return a-b;});
   rsFreqPoolA=rsAArr.length>=4?rsAArr:RS_FREQS_A.slice();
   rsFreqPoolB=rsBArr.length>=4?rsBArr:RS_FREQS_B.slice();
-  vtOtoBuild(fundOverride);nsRfBuild(fundOverride);
+  vtOtoBuild(fundOverride);nsRfBuild(fundOverride);if(typeof SMP!=='undefined')SMP.ratioBuild(fundOverride);
 }
 
 /* ═══════ CALL ═══════ */

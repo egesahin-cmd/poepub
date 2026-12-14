@@ -224,6 +224,23 @@ try {
   ok('BUS knobs write the bus, the mixer fader and the mixer send knobs', bk.vol === '60,60,40%' && bk.mid === 6 && bk.verb === 30 && bk.mixKnob === 30 && bk.txt === '60,0 dB,+6 dB,0 dB,0,0,30', bk);
   ok('and what the mixer changes is on the BUS page when it is next drawn', bk.back === '25,90', bk);
 
+  /* ── RATIO page: ON, and seven knobs ── */
+  const rp = await p.ev(`(function(){ SMPUI.select(5); SMPUI.page('ratio'); var o = {};
+    o.names = [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-top')).map(function(e){ return e.textContent; }).join();
+    o.vals = [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-lbl')).map(function(e){ return e.textContent; }).join();
+    o.head = document.querySelector('.smp-screen .smp-big').textContent; o.key = !!document.querySelector('.smp-screen .smp-rf-on') && !document.querySelector('.smp-screen .smp-rf-on').classList.contains('on');
+    o.live = !document.querySelector('.smp-pg[data-p="ratio"]').classList.contains('smp-soon'); return o; })()`);
+  ok('RATIO has ON and Q FROM TO MIX TILT SPREAD OCT at NOISE\'s defaults, whatever pad is selected', rp.names === 'Q,FROM,TO,MIX,TILT,SPREAD,OCT' && rp.vals === '12,1,32,100,0.40,0.00,0' && rp.head === 'ratio filter' && rp.key === true && rp.live === true, rp);
+  await p.tap('.smp-rf-on');
+  await p.drag('.smk[data-k="q"]', 0, -48);
+  await p.drag('.smk[data-k="lo"]', 0, -160);
+  await p.drag('.smk[data-k="spread"]', 0, -40);
+  const rk = await p.ev(`(function(){ var r = SMP.state.ratio, o = { on: r.on, lit: document.querySelector('.smp-rf-on').classList.contains('on'), q: r.q, lo: r.lo, hi: r.hi, spread: r.spread,
+      txt: [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-lbl')).map(function(e){ return e.textContent; }).join() };
+    SMP.setRatio('on', false); SMP.setRatio('q', 12); SMP.setRatio('lo', 1); SMP.setRatio('spread', 0); SMPUI.select(0); return o; })()`);
+  ok('ON switches the bank in; Q runs on a curve like NOISE\'s, FROM stops at TO, SPREAD reads in NOISE\'s unit', rk.on === true && rk.lit === true && rk.q === 59.13 && rk.lo === 32 && rk.hi === 32 && rk.spread === 50 &&
+    rk.txt === '59,32,32,100,0.40,0.10,0', rk);
+
   ok('edits survive a reload', await run(p, `SMP.set(0, 'pitch', -7); await SMP.savePad(10, __sine(0.2, 200, 8000), { name: 'a' }); await SMP.savePad(11, __sine(0.2, 300, 8000), { name: 'b' });
     await SMPS.delAudio(SMP.state.pads[10].id); await SMPS.delAudio(SMP.state.pads[11].id); SMPUI.select(0); SMPS.flush(); return true;`) &&
     (await p.load('/'), await until('reloaded', p, `typeof SMP === 'object' && typeof SMPUI === 'object'`), await p.ev(HELPERS), await run(p, `await SMP.ready; return SMP.state.pads[0].pitch === -7 && SMP.state.pads[0].hold === true;`)));
@@ -247,9 +264,9 @@ try {
   await s.load('/'); await until('small phone: reloaded', s, `typeof SMP === 'object' && typeof SMPUI === 'object'`);
   await s.ev(`try{dismissLanding()}catch(e){}; switchTab('sampler'); 1`);
   await run(s, `await SMP.ready; SMPUI.select(0); return true;`);
-  for (const pg of ['pad', 'env', 'bus']) {
+  for (const pg of ['pad', 'env', 'bus', 'ratio']) {
     ok(pg + ' page fits the 110 px screen', await s.ev(`SMPUI.select(0); SMPUI.page('${pg}'); (function(){ var sc = document.querySelector('.smp-screen').getBoundingClientRect(), ks = [].slice.call(document.querySelectorAll('.smp-screen .smk'));
-      return sc.height === 110 && ks.length === ${pg === 'bus' ? 7 : 4} && ks.every(function(k, i){ var r = k.getBoundingClientRect(); return r.top >= sc.top && r.bottom <= sc.bottom && r.left >= sc.left && r.right <= sc.right && (i === 0 || r.left >= ks[i - 1].getBoundingClientRect().right); }); })()`));
+      return sc.height === 110 && ks.length === ${pg === 'bus' || pg === 'ratio' ? 7 : 4} && ks.every(function(k, i){ var r = k.getBoundingClientRect(); return r.top >= sc.top && r.bottom <= sc.bottom && r.left >= sc.left && r.right <= sc.right && (i === 0 || r.left >= ks[i - 1].getBoundingClientRect().right); }); })()`));
   }
   await s.tap('.smp-dots');
   yes('the menu fits the small phone', await s.ev(`(function(){ var m = document.querySelector('.smp-menu'); if (!m) return 'no menu'; var r = m.getBoundingClientRect();

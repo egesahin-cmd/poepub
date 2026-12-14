@@ -75,3 +75,13 @@ test('the bus EQ: three fixed bands, 12 dB either way', () => {
   const s = C.normalize(JSON.stringify({ bus: { vol: 140, lo: -30, mid: 5, hi: 'x' } }));
   assert.deepEqual(s.bus, { vol: 100, lo: -12, mid: 5, hi: 0 });
 });
+
+test('ratioFreqs: fund x ratio x 2^oct, spread pins band 1, out of range is capped and muted', () => {
+  const r = Array.from({ length: 32 }, (_, i) => i + 1);
+  const a = C.ratioFreqs(r, 49, 0, 0); assert.equal(a.freq[0], 49); assert.equal(a.freq[31], 1568); assert.ok(a.ok.every(Boolean));
+  const b = C.ratioFreqs(r, 49, 4, 0); assert.equal(b.freq[0], 784); assert.equal(b.freq[31], 20000); assert.equal(b.ok[31], false); assert.equal(b.ok[24], true);
+  const c = C.ratioFreqs(r, 49, 0, 0.2); assert.equal(c.freq[0], 49); assert.ok(c.freq[1] > 98);
+  const d = C.ratioFreqs(null, 49, 0, 0); assert.ok(d.ok.every((x) => x === false)); assert.equal(d.freq.length, 32);
+  const e = C.ratioFreqs([1, 2, 3], 10, 0, 0); assert.deepEqual(e.ok.slice(0, 4), [false, true, true, false]); assert.equal(e.freq[0], 20);   // 10 Hz is under the floor; a short list leaves the rest muted
+  const f = C.ratioFreqs(r, 49, -1, -0.2); assert.equal(f.freq[0], 24.5); assert.ok(f.freq[1] < 49);
+});

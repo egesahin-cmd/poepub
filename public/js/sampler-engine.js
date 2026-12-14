@@ -3,7 +3,7 @@
 
    Every hit is a native AudioBufferSourceNode on the app's one AudioContext:
      source -> vg (the voice's own gain) -> the pad's strip (lp -> hp -> pv)
-            -> sum -> nzIn -> rfIn -> EQ (lo, mid, hi) -> vol -> fxTap('sampler')
+            -> sum -> nzIn -> rfIn -> the ratio filter -> rfOut -> EQ (lo, mid, hi) -> vol -> fxTap('sampler')
    A pad is one voice: a new hit fades the one before it in 5 ms.
    nzIn and rfIn are where NOISIFY and the ratio filter stand; after fxTap the sampler is an
    ordinary FX channel (COMP insert, sends to DRIVE and REVERB, the master bus).
@@ -100,10 +100,21 @@ var SMP = (function () {
       eq[k] = f;
     });
     vol.gain.value = v2g(busVol());
-    sum.connect(nzIn); nzIn.connect(rfIn); rfIn.connect(eq.lo);
+    /* the ratio filter: dry beside 32 x (bandpass -> gain) into wet. Never disconnected: off is dry 1, wet 0 */
+    var rfOut = c.createGain(), rf = { dry: c.createGain(), wet: c.createGain(), filters: [], gains: [] };
+    rfIn.connect(rf.dry); rf.dry.connect(rfOut); rf.wet.connect(rfOut);
+    for (var i = 0; i < 32; i++) {
+      var bp = c.createBiquadFilter(), bg = c.createGain();
+      bp.type = 'bandpass'; bg.gain.value = 0;
+      rfIn.connect(bp); bp.connect(bg); bg.connect(rf.wet);
+      rf.filters.push(bp); rf.gains.push(bg);
+    }
+    sum.connect(nzIn); nzIn.connect(rfIn); rfOut.connect(eq.lo);
     eq.lo.connect(eq.mid); eq.mid.connect(eq.hi); eq.hi.connect(vol);
     fxTap('sampler', vol);
-    nodes = { sum: sum, nzIn: nzIn, rfIn: rfIn, eq: eq, vol: vol, strips: [] };
+    nodes = { sum: sum, nzIn: nzIn, rfIn: rfIn, rf: rf, rfOut: rfOut, eq: eq, vol: vol, strips: [] };
+    ratioBuild(rfFund != null ? rfFund : typeof nsRfFund === 'number' ? nsRfFund : null);
+    ratioApply(true);                                        /* built with its settings, not glided to them */
     return nodes;
   }
   /* Is anything of the sampler's passing through the bus right now? */
@@ -137,6 +148,68 @@ var SMP = (function () {
     applyBus();
     save(); changed();
   }
+  /* ── the ratio filter ──
+     A second bank of 32 band-passes, one per ratio of the list MATHS has selected and on MATHS's
+     fundamental, exactly as NOISE's bank is tuned (index.html: nsRfBuild, nsRfAudio); its eight
+     settings are the sampler's own. recomputeHarmonicPools calls ratioBuild, so every change of
+     list or fundamental arrives here too.
+     These params always glide: a band at high Q rings for seconds after the pad has ended, and a
+     stepped write would be heard on that tail. Chrome leaves a glide standing on a node nothing
+     passes through, so the first hit after silence writes every value outright (rfLoose). */
+  var RF_LIM = { q: [1, 200], lo: [1, 32], hi: [1, 32], mix: [0, 100], tilt: [-100, 100], spread: [-100, 100], oct: [-4, 4] };
+  var rfFreq = null, rfOk = null, rfFund = null, rfPending = false, rfLoose = false;
+  /* fundOverride as nsRfBuild takes it: MATHS's fundamental is not committed until its glide lands. */
+  function ratioBuild(fundOverride) {
+    var fund = fundOverride != null ? fundOverride : typeof multiFundamental === 'number' ? multiFundamental : 49;
+    var list = typeof HARMONIC_LISTS !== 'undefined' && typeof multiHarmonicIdx === 'number' && multiHarmonicIdx >= 0 ? HARMONIC_LISTS[multiHarmonicIdx] : null;
+    var o = SMPC.ratioFreqs(list ? list.ratios : null, fund, state.ratio.oct, state.ratio.spread / 500);
+    rfFund = fund; rfFreq = o.freq; rfOk = o.ok;
+    ratioSchedule();
+  }
+  /* Two of the fan-out's triggers fire on every move of a BIRDBOX slider: one pass per frame. */
+  function ratioSchedule() {
+    if (rfPending || !nodes) return;
+    rfPending = true;
+    requestAnimationFrame(function () { rfPending = false; ratioApply(); });
+  }
+  /* nsRfAudio on this bank: TILT slopes by band index, one make-up (NOISE's own nsRfBankGain)
+     covers Q, TILT and the band window, and dry / wet cross at equal power. */
+  function ratioApply(hard) {
+    var rf = nodes && nodes.rf;
+    if (!rf || !rfFreq) return;
+    var r = state.ratio, n = rf.filters.length, g = [], i, glide = !hard, mix = r.mix / 100, tilt = r.tilt / 100;
+    for (i = 0; i < n; i++) g.push(rfOk[i] && i + 1 >= r.lo && i + 1 <= r.hi ? Math.pow(i + 1, -tilt) : 0);
+    for (i = 0; i < n; i++) {
+      put(rf.filters[i].frequency, rfFreq[i], glide, 0.03); put(rf.filters[i].Q, r.q, glide, 0.03); put(rf.gains[i].gain, g[i], glide, 0.03);
+    }
+    var bg = nsRfBankGain(g, rfFreq, r.q, AC.sampleRate), makeup = bg > 0 ? Math.min(1 / bg, 24) : 0;
+    put(rf.wet.gain, r.on ? makeup * Math.sqrt(mix) : 0, glide, 0.03);
+    put(rf.dry.gain, r.on ? Math.sqrt(1 - mix) : 1, glide, 0.03);
+    rfLoose = glide;
+  }
+  /* One setting: on, q (1..200), lo and hi (bands 1..32, lo never past hi), mix (0..100),
+     tilt and spread (-100..100: NOISE's -1..1 and -0.2..0.2), oct (-4..4). */
+  function setRatio(key, v) {
+    var r = state.ratio;
+    if (key === 'on') r.on = !!v;
+    else {
+      var lim = RF_LIM[key];
+      v = +v;
+      if (!lim || !isFinite(v)) return;
+      v = Math.max(lim[0], Math.min(lim[1], v));
+      v = key === 'q' ? Math.round(v * 100) / 100 : Math.round(v);
+      if (key === 'lo') v = Math.min(v, r.hi);
+      if (key === 'hi') v = Math.max(v, r.lo);
+      r[key] = v;
+    }
+    if (key === 'spread' || key === 'oct') ratioBuild(rfFund); else ratioSchedule();   /* those two move the frequencies */
+    save(); changed();
+  }
+  /* The bus has been silent: whatever was left gliding on it is written home before the hit. */
+  function settle() {
+    applyBus(true);
+    if (rfLoose || rfPending) ratioApply(true);
+  }
   /* A pad's strip is made on its first hit and kept. */
   function strip(pad) {
     var g = graph(), s = g.strips[pad];
@@ -154,8 +227,8 @@ var SMP = (function () {
      While it is silent, or when `hard`, they are written outright: Chrome does not run the
      timeline of a node nothing is passing through, so a glide left on a silent strip would
      finish under the next hit instead. */
-  function put(param, v, glide) {
-    if (glide) { param.setTargetAtTime(v, now(), 0.02); return; }
+  function put(param, v, glide, tc) {
+    if (glide) { param.setTargetAtTime(v, now(), tc || 0.02); return; }
     param.cancelScheduledValues(0); param.value = v;
   }
   function applyStrip(pad, hard) {
@@ -228,7 +301,7 @@ var SMP = (function () {
       if (on.length) { on.forEach(function (x) { end(x, at, CUT); }); return; }
     }
     var st = strip(pad);
-    if (!sounding()) applyBus(true);                         /* the bus was silent: no glide may be left over on it */
+    if (!sounding()) settle();                               /* the bus was silent: no glide may be left over on it */
     if (!voices[pad].length) applyStrip(pad, true);          /* nothing of this pad is sounding: no glide may be left over */
     voices[pad].forEach(function (x) { end(x, at, CUT); });  /* a pad is one voice */
     var src = c.createBufferSource(), vg = c.createGain(), g = vg.gain;
@@ -418,7 +491,7 @@ var SMP = (function () {
     function go() {
       if (a.dead) return;
       var g = graph(), src = c.createBufferSource(), vg = c.createGain(), at = c.currentTime;
-      if (!a.src) { var quiet = true; for (var i = 0; i < N; i++) if (voices[i].length) quiet = false; if (quiet) applyBus(true); }
+      if (!a.src) { var quiet = true; for (var i = 0; i < N; i++) if (voices[i].length) quiet = false; if (quiet) settle(); }
       var from = Math.max(0, Math.min(s, buffer.duration)), dur = Math.max(0.005, Math.min(e, buffer.duration) - from);
       src.buffer = buffer; src.connect(vg); vg.connect(g.sum);
       src.start(at, from, dur);
@@ -439,7 +512,7 @@ var SMP = (function () {
     get _nodes() { return nodes; },
     buffers: buffers, ready: ready, missing: missing, unread: unread,
     play: play, release: release, stopAll: stopAll, audition: audition,
-    savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus,
+    savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus, setRatio: setRatio, ratioBuild: ratioBuild,
     save: save,
     onHeard: function (cb) { heardCbs.push(cb); },
     onChange: function (cb) { changeCbs.push(cb); },

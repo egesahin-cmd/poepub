@@ -12,7 +12,7 @@ var SMPUI = (function () {
   'use strict';
   var PAGE_NAME = { wave: 'WAVE', pad: 'PAD', time: 'TIME', env: 'ENV', bus: 'BUS', ratio: 'RATIO' };
   var MODES = [['hold', 'HOLD'], ['loop', 'LOOP'], ['rev', 'REV']];
-  var LIVE_PAGES = ['wave', 'pad', 'env', 'bus'];   /* pages that exist so far; the rest are drawn dim */
+  var LIVE_PAGES = ['wave', 'pad', 'env', 'bus', 'ratio'];   /* pages that exist so far; the rest are drawn dim */
   var BUS_PAGES = { bus: 'bus', ratio: 'ratio filter' };   /* pages about the whole sampler, not the selected pad: their head line */
   var INK = '#ede7d4';
   var FULL = 'Memory is full. Clear a pad first';
@@ -333,8 +333,34 @@ var SMPUI = (function () {
       { key: 'vol', name: 'VOL', min: 0, max: 100, fmt: String, get: function () { return st().bus.vol; }, put: function (v) { SMP.setBus('vol', v); } },
       eqKnob('lo', 'LO'), eqKnob('mid', 'MID'), eqKnob('hi', 'HI'),
       sendKnob('drive', 'DRIVE'), sendKnob('comp', 'COMP'), sendKnob('verb', 'REV')
-    ])
+    ]),
+    /* The ratio filter. MATHS tunes it (list and fundamental), as it tunes NOISE's; these eight
+       settings are the sampler's own. ON sits at the left of the head line. */
+    ratio: function (pad, p) {
+      var page = knobPage('ratio', [
+        { key: 'q', name: 'Q', min: 0, max: 100, fmt: qText, get: function () { return qPos(st().ratio.q); }, put: function (v) { SMP.setRatio('q', qVal(v)); } },
+        ratioKnob('lo', 'FROM', 1, 32, String), ratioKnob('hi', 'TO', 1, 32, String), ratioKnob('mix', 'MIX', 0, 100, String),
+        ratioKnob('tilt', 'TILT', -100, 100, function (v) { return (v / 100).toFixed(2); }, true),
+        ratioKnob('spread', 'SPREAD', -100, 100, function (v) { return (v / 500).toFixed(2); }, true),
+        ratioKnob('oct', 'OCT', -4, 4, signed, true)
+      ])(pad, p);
+      var key = h('button', 'smp-skey smp-rf-on', 'ON'), row = el.tools.parentNode;
+      function paint() { var on = !!st().ratio.on; key.classList.toggle('on', on); key.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+      key.addEventListener('click', function () { SMP.setRatio('on', !st().ratio.on); });
+      row.insertBefore(key, row.firstChild);
+      paint();
+      return { update: function (q) { page.update(q); paint(); }, destroy: function () { key.remove(); page.destroy(); } };
+    }
   };
+  function ratioKnob(key, name, min, max, fmt, bip) {
+    return { key: key, name: name, min: min, max: max, bip: !!bip, fmt: fmt, get: function () { return st().ratio[key]; }, put: function (v) { SMP.setRatio(key, v); } };
+  }
+  /* Q runs 1..200 on a curve, as NOISE's does: the knob holds a position 0..100. It reads the
+     saved Q itself whenever the knob stands on that Q's position. */
+  var Q_LN = Math.log(200);
+  function qPos(q) { return Math.round(100 * Math.log(Math.max(1, q)) / Q_LN); }
+  function qVal(pos) { return Math.round(100 * Math.pow(200, pos / 100)) / 100; }
+  function qText(v) { var q = st().ratio.q; if (qPos(q) !== v) q = qVal(v); return q >= 10 ? String(Math.round(q)) : q.toFixed(1); }
   function eqKnob(key, name) {
     return { key: key, name: name, min: -SMPC.EQ.range, max: SMPC.EQ.range, bip: true, fmt: function (v) { return signed(v) + ' dB'; },
              get: function () { return st().bus[key]; }, put: function (v) { SMP.setBus(key, v); } };

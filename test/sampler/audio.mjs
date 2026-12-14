@@ -157,6 +157,36 @@ try {
     SMP.stopAll(); await w(200); SMP.setBus('hi', 6); o.cold = SMP._nodes.eq.hi.gain.value; o.places = !!SMP._nodes.nzIn && !!SMP._nodes.rfIn; await SMP.clearPad(2); SMPS.flush(); return o;`);
   ok('the pads really pass through the EQ and the fader', heard.flat > 0.05 && heard.cut / heard.flat > 0.2 && heard.cut / heard.flat < 0.45 && Math.abs(heard.quiet / heard.flat - heard.want) < 0.03, heard);
   ok('a setting made while nothing sounds is there at once; the places for NOISIFY and RATIO exist', heard.cold === 6 && heard.places === true, heard);
+
+  /* ── RATIO: the sampler's own bank, on the same list and fundamental as NOISE's.
+     Both banks are read while they sound: Chrome only runs a param's timeline on a node something passes through. ── */
+  const same = await run(p, `var w = __w, o = {}, r0 = HARMONIC_LISTS[multiHarmonicIdx].ratios[0], was = multiFundamental;
+    await SMP.savePad(2, __sine(4, 300, 48000), { name: 'long' }); toggleNoise(); SMP.play(2); await w(200);
+    nsRfQ = 40; nsRfLo = 3; nsRfHi = 20; nsRfMix = 0.6; nsRfTilt = -0.3; nsRfOct = 1; nsRfSpread = 0.05; nsRfEnabled = true; nsRfBuild(); nsRfApply();
+    SMP.setRatio('q', 40); SMP.setRatio('lo', 3); SMP.setRatio('hi', 20); SMP.setRatio('mix', 60); SMP.setRatio('tilt', -30); SMP.setRatio('oct', 1); SMP.setRatio('spread', 25); SMP.setRatio('on', true);
+    await w(600); var rf = SMP._nodes.rf, d = 0, fd = 0;
+    for (var i = 0; i < 32; i++) { d = Math.max(d, Math.abs(rf.gains[i].gain.value - nsRfGains[i].gain.value));
+      fd = Math.max(fd, Math.abs(rf.filters[i].frequency.value - nsRfFilters[i].frequency.value), Math.abs(rf.filters[i].Q.value - nsRfFilters[i].Q.value)); }
+    o = { maxDiff: d, freqDiff: fd, wet: rf.wet.gain.value, nwet: nsRfWet.gain.value, dry: rf.dry.gain.value, ndry: nsRfDry.gain.value, n: rf.filters.length + rf.gains.length, type: rf.filters[5].type, live: rf.gains[5].gain.value, dead: rf.gains[0].gain.value };
+    recomputeHarmonicPools(98); await w(600); o.got = rf.filters[0].frequency.value; o.ns = nsRfFilters[0].frequency.value; o.want = 98 * r0 * 2;
+    recomputeHarmonicPools(); await w(600); o.back = rf.filters[0].frequency.value; o.wantBack = was * r0 * 2;
+    toggleNoise(); SMP.stopAll(); await w(200); await SMP.clearPad(2); return o;`);
+  ok('same settings give the same 32 band gains, wet and dry as NOISE', same.n === 64 && same.type === 'bandpass' && same.maxDiff < 1e-4 && same.freqDiff < 0.01 && same.live > 0 && same.dead < 1e-4 &&
+    same.wet > 0.1 && Math.abs(same.wet - same.nwet) < 1e-3 && Math.abs(same.dry - same.ndry) < 1e-4, same);
+  ok('a fundamental change reaches the sampler bank, as it reaches NOISE\'s', Math.abs(same.got - same.want) < 0.5 && Math.abs(same.ns - same.want) < 0.5 && Math.abs(same.back - same.wantBack) < 0.5, same);
+  const band = await run(p, `var w = __w, o = {}, tap = FX.ports('sampler').tap, rf = SMP._nodes.rf; SMP.setRatio('mix', 100);
+    var f = rf.filters[6].frequency.value, g = rf.filters[7].frequency.value, mid = Math.sqrt(f * g); o.f = [f, mid];
+    await SMP.savePad(2, __sine(1.5, f, 48000), { name: 'on' }); await SMP.savePad(3, __sine(1.5, mid, 48000), { name: 'between' });
+    SMP.play(2); await w(700); o.on = await __peak(tap, 150); SMP.stopAll(); await w(250);
+    SMP.play(3); await w(700); o.between = await __peak(tap, 150); SMP.stopAll(); await w(250);
+    SMP.setRatio('on', false); SMP.play(3); await w(300); o.dry = rf.dry.gain.value; o.wet = rf.wet.gain.value; o.through = await __peak(tap, 100); SMP.stopAll(); await w(150);
+    await SMP.clearPad(2); await SMP.clearPad(3); return o;`);
+  ok('the bank passes a band\'s own frequency and holds back what lies between two bands', band.on > 0.02 && band.on > band.between * 2, band);
+  ok('off is dry 1, wet 0, and nothing is disconnected', band.dry > 0.999 && band.wet < 0.001 && band.through > 0.05, band);
+  const lim = await run(p, `SMP.setRatio('lo', 25); var a = [SMP.state.ratio.lo, SMP.state.ratio.hi].join(); SMP.setRatio('hi', 2); var b = [SMP.state.ratio.lo, SMP.state.ratio.hi].join();
+    SMP.setRatio('lo', 3); SMP.setRatio('hi', 20); SMP.setRatio('q', 900); SMP.setRatio('oct', 9); SMP.setRatio('mix', -5); var c = [SMP.state.ratio.q, SMP.state.ratio.oct, SMP.state.ratio.mix].join();
+    SMP.setRatio('q', 40); SMP.setRatio('oct', 1); SMP.setRatio('mix', 60); SMPS.flush(); return [a, b, c];`);
+  ok('FROM never passes TO, and every setting stays inside its range', lim[0] === '20,20' && lim[1] === '20,20' && lim[2] === '200,4,0', lim);
   await p.load('/'); await ready('reloaded with a saved pad');
   yes('a saved pad is back after a reload, loaded without an audio context', await run(p, `await SMP.ready; return !!SMP.buffers[0] && !AC;`));
   yes('a REV pad has its reversed copy again after a reload, still without an audio context', await run(p, `return !!SMP._rev(1) && SMP._rev(1).length === Math.round(0.8 * 48000) && !AC;`));
@@ -165,6 +195,9 @@ try {
   ok('the bus volume is read at boot, before the engine exists: the mixer fader is already in place', boot === '70,70,30%,70,6', boot);
   yes('and it plays', await run(p, `SMP.play(0); await __w(250); return (await __peak(FX.ports('sampler').tap, 150)) > 0.05;`));
   yes('the saved EQ is on the bus when it is built', await p.ev(`SMP._nodes.eq.hi.gain.value === 6 && Math.abs(SMP._nodes.vol.gain.value - v2g(70)) < 1e-6`));
+  const rfBoot = await p.ev(`(function(){ var r = SMP.state.ratio, rf = SMP._nodes.rf; return { saved: [r.on, r.q, r.lo, r.hi, r.mix, r.tilt, r.spread, r.oct].join(), q: rf.filters[4].Q.value, dry: rf.dry.gain.value, wet: rf.wet.gain.value,
+    f: Math.abs(rf.filters[0].frequency.value - multiFundamental * HARMONIC_LISTS[multiHarmonicIdx].ratios[0] * 2) }; })()`);
+  ok('the ratio filter comes back as it was left, and its bank is built with those settings, not glided to them', rfBoot.saved === 'false,40,3,20,60,-30,25,1' && rfBoot.q === 40 && rfBoot.dry === 1 && rfBoot.wet === 0 && rfBoot.f < 0.01, rfBoot);
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');
   yes('a pad whose audio is gone is emptied and named', await run(p, `await SMP.ready; return SMP.missing.length === 1 && SMP.missing[0] === 0 && SMP.state.pads[0].id === null;`));

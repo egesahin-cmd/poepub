@@ -52,6 +52,9 @@
   color:var(--smp-cream);display:inline-flex;align-items:center}
 #modSampler .smp-skey::after{content:'';position:absolute;inset:-9px -6px}
 #modSampler .smp-skey.on{background:var(--smp-cream);color:var(--smp-blue);font-weight:500}
+/* the ratio filter's ON, at the left of the head line */
+#modSampler .smp-rf-on{margin-right:8px;flex-shrink:0}
+#modSampler .smp-rf-on + .smp-who{flex:1}
 /* the waveform: the whole picture is the touch target for the S and E handles */
 .smp-wave{flex:1;min-height:0;margin:5px 0 4px;position:relative;touch-action:none;cursor:ew-resize}
 .smp-wave canvas{position:absolute;inset:0;width:100%;height:100%}
