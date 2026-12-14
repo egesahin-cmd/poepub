@@ -164,5 +164,11 @@ try {
   await m2.ev(`toggleRiser()`);
   await until('and plays what it plays', s4, `rsPlaying === true`);
 
+  /* SAMPLER belongs to one phone and is never part of LINK: a slave that has it switched on hides it. */
+  const s5 = await page('/slaves?sampler=on'); await s5.ev(`LINK.start('slave', 'ui-room')`);
+  await until('a slave with the sampler switched on joins', s5, `LINK.info().online === true && !!document.querySelector('.tab[data-tab="sampler"]')`);
+  ok('a slave never shows SAMPLER', (await s5.ev(`(function(){ var t = document.querySelector('.tab[data-tab="sampler"]'), was = document.querySelector('.mod.active').id;
+    switchTab('sampler'); return getComputedStyle(t).display === 'none' && document.querySelector('.mod.active').id === was && !document.getElementById('modSampler').classList.contains('active'); })()`)) === true);
+
   finish();
 } catch (e) { console.log('FAIL', e.stack || e.message); finish(1); }

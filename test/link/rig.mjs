@@ -67,13 +67,15 @@ export function rig({ port, debugPort }) {
   const cdp = (method, params = {}, sessionId) => new Promise((res) => { const id = ++nextId; waiting.set(id, res); browser.send(JSON.stringify({ id, method, params, sessionId })); });
 
   /* One page = one browser window, so every page counts as visible and its animation frames run. */
-  async function page(pathname) {
+  /* size: { width, height } of the emulated phone; 390 x 844 unless given. */
+  async function page(pathname, size) {
+    const { width = 390, height = 844 } = size || {};
     const { targetId } = await cdp('Target.createTarget', { url: 'about:blank', newWindow: true });
     const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
     const send = (method, params) => cdp(method, params, sessionId);
     const errors = []; thrown.set(sessionId, errors);
     await send('Page.enable'); await send('Runtime.enable');
-    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true });
     const ev = async (expression) => { const r = await send('Runtime.evaluate', { expression, returnByValue: true }); return r.result ? r.result.value : undefined; };
     const load = async (to) => {

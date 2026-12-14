@@ -46,6 +46,8 @@
 #app.lk-slave #muContent,#app.lk-slave #muStripRow,#app.lk-slave .maths-sliders,#app.lk-slave #mathsSettings,
 #app.lk-slave #vtBtnRow,#app.lk-slave #vtAlwaysVoiceBtn,#app.lk-slave #vtSpeakText,#app.lk-slave #vtSpeakRow,#app.lk-slave #modVoice>.rr,
 #app.lk-slave #plusMenu button:not([onclick*="'scores'"]):not([onclick*="'qr'"]){display:none!important}
+/* SAMPLER is one phone's own module and is never part of LINK */
+#app.lk-slave .tab[data-tab="sampler"]{display:none!important}
 /* MATHS: the grid's centre sits at one third of the stage's height — centred, then lifted by a sixth
    (a relative top in % reads the stage's height) */
 #app.lk-slave #muStage{justify-content:center;padding-bottom:var(--fm-pad)}

@@ -45,6 +45,7 @@ input,button,select{font-family:'DM Mono',monospace}
 .tab.active[data-tab="noise"]{color:#fff}
 .tab.active[data-tab="multi"]{color:#111}
 .tab.active[data-tab="voice"]{color:#d9a0d5}
+.tab.active[data-tab="sampler"]{color:#2438c9}
 .plus-wrap{position:relative;flex-shrink:0;display:flex;align-items:stretch}
 .plus-btn{padding:var(--tab-pad) 10px;border:none;background:transparent;color:#fff;font-size:18px;font-weight:500;cursor:pointer;border-bottom:2px solid transparent;font-family:'DM Mono',monospace}
 .plus-btn.active{color:#333;border-bottom-color:#333}
@@ -931,6 +932,9 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bac
 <div class="mod" id="modBurst"></div>
 
 <!-- ═══ NOISE ═══ -->
+<!-- ═══ SAMPLER: filled by js/sampler-ui.js, which is only loaded on a phone that has it switched on ═══ -->
+<div class="mod" id="modSampler"></div>
+
 <div class="mod" id="modNoise">
   <div id="nsBg"></div>
   <img id="nsBird" src="white-circle.png" alt="">
@@ -1327,7 +1331,17 @@ function mkDirBtns(containerId,dirVar,setFn,dirs){
 }
 
 /* ═══════ TABS ═══════ */
-const TN=['riser','birdbox','burst','noise','multi','call','archive','mixer','voice','qr','scores'];
+/* SAMPLER belongs to one phone. It is off unless that phone opened the site once with ?sampler=on
+   (?sampler=off takes it away again). Off means no tab, no mixer column and none of its code. */
+var smpOn=(function(){try{var q=new URLSearchParams(location.search).get('sampler');if(q==='on')localStorage.setItem('psm_on','1');if(q==='off')localStorage.removeItem('psm_on');return localStorage.getItem('psm_on')==='1';}catch(e){return false;}})();
+var smpInit=false;
+if(smpOn)(function(){
+  var b=document.createElement('button');b.className='tab';b.dataset.tab='sampler';b.textContent='SAMPLER';
+  b.onclick=function(){switchTab('sampler');};
+  document.querySelector('.tabs').insertBefore(b,document.querySelector('.plus-wrap'));
+  document.getElementById('app').classList.add('smp-on');
+})();
+const TN=['riser','birdbox','burst','noise','multi','call','archive','mixer','voice','qr','scores','sampler'];
 var bbInitialized=false,rsInitialized=false,buInitialized=false,scoresInit=false;
 function switchTab(t){
   document.querySelectorAll('.tabs>.tab').forEach(el=>el.classList.toggle('active',(el.dataset.tab||el.textContent.trim().toLowerCase())===t));
@@ -1339,10 +1353,11 @@ function switchTab(t){
   scApp.classList.toggle('on-scores',t==='scores');
   if(t==='scores')scApp.classList.remove('score-open');else scoreTabPlace();
   closePlusMenu();
-  document.querySelector('.content').style.overflow=(t==='birdbox'||t==='burst'||t==='noise'||t==='multi'||t==='mixer')?'hidden':'';
+  document.querySelector('.content').style.overflow=(t==='birdbox'||t==='burst'||t==='noise'||t==='multi'||t==='mixer'||t==='sampler')?'hidden':'';
   if(t==='birdbox'&&!bbInitialized){bbInitialized=true;randomizeBirdbox();}
   if(t==='riser'&&!rsInitialized){rsInitialized=true;}
   if(t==='burst'&&!buInitialized){buInitialized=true;TF.mount();}
+  if(t==='sampler'&&!smpInit&&typeof SMPUI!=='undefined'){smpInit=true;SMPUI.mount();}
   if(t==='noise'&&!nsInitialized){nsInitialized=true;randomizeNoise();}
   if(t==='mixer'){syncMixerUI();}
   if(t==='scores'&&!scoresInit){scoresInit=true;renderScores();}
@@ -6370,5 +6385,13 @@ switchTab('birdbox');
 <script src="js/link-core.js"></script>
 <script src="js/link-table.js"></script>
 <script src="js/link-ui.js"></script>
+<script>
+/* SAMPLER: its code is put on the page only where it is switched on, in this order, after
+   everything above (async=false keeps the order). */
+if(smpOn)(function(){
+  var l=document.createElement('link');l.rel='stylesheet';l.href='css/sampler.css';document.head.appendChild(l);
+  ['sampler-core','sampler-ui'].forEach(function(n){var s=document.createElement('script');s.src='js/'+n+'.js';s.async=false;document.body.appendChild(s);});
+})();
+</script>
 </body>
 </html>
