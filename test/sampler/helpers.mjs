@@ -16,4 +16,31 @@ export async function run(p, body, ms = 20000) {
 }
 
 /* Page-side fixtures, injected with p.ev(HELPERS). Later tasks add to this. */
-export const HELPERS = `1`;
+export const HELPERS = `
+/* a mono sine at half scale; no audio context needed */
+window.__sine = function (sec, hz, sr) {
+  var b = new AudioBuffer({ length: Math.round(sec * sr), numberOfChannels: 1, sampleRate: sr }), d = b.getChannelData(0);
+  for (var i = 0; i < d.length; i++) d[i] = 0.5 * Math.sin(2 * Math.PI * hz * i / sr);
+  return b;
+};
+/* one 2 ms decaying click on every beat; beats * 60 / bpm seconds long */
+window.__clicks = function (bpm, beats, sr) {
+  var per = 60 / bpm, b = new AudioBuffer({ length: Math.round(beats * per * sr), numberOfChannels: 1, sampleRate: sr }), d = b.getChannelData(0), n = Math.round(0.002 * sr);
+  for (var k = 0; k < beats; k++) { var at = Math.round(k * per * sr); for (var i = 0; i < n && at + i < d.length; i++) d[at + i] = 0.9 * (1 - i / n) * (i % 2 ? -1 : 1); }
+  return b;
+};
+/* the largest absolute sample an analyser on node sees over ms */
+window.__an = function (node) { if (!node.__an) { node.__an = AC.createAnalyser(); node.__an.fftSize = 2048; node.connect(node.__an); } return node.__an; };
+window.__peak = function (node, ms) {
+  var an = __an(node);
+  return new Promise(function (res) {
+    var buf = new Float32Array(an.fftSize), m = 0, end = performance.now() + ms;
+    (function poll() {
+      an.getFloatTimeDomainData(buf);
+      for (var i = 0; i < buf.length; i++) m = Math.max(m, Math.abs(buf[i]));
+      if (performance.now() < end) setTimeout(poll, 15); else res(m);
+    })();
+  });
+};
+window.__w = function (ms) { return new Promise(function (f) { setTimeout(f, ms); }); };
+1`;

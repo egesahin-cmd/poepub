@@ -147,7 +147,7 @@ var SMPC = (function () {
 
   return {
     PADS: PADS, BLUE: BLUE, PAGES: PAGES, FITS: FITS, SRCS: SRCS, LIM: LIM,
-    pad: pad, defaults: defaults, normalize: normalize, serialize: serialize,
+    pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes
   };
