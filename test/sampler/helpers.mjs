@@ -42,5 +42,10 @@ window.__peak = function (node, ms) {
     })();
   });
 };
+/* an AudioBuffer as a .wav File, as a file picker would hand it over */
+window.__wavFile = function (b, name) {
+  var ch = []; for (var c = 0; c < b.numberOfChannels; c++) ch.push(b.getChannelData(c));
+  return new File([SMPC.wav(ch, b.sampleRate)], name, { type: 'audio/wav' });
+};
 window.__w = function (ms) { return new Promise(function (f) { setTimeout(f, ms); }); };
 1`;

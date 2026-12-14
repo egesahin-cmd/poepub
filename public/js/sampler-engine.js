@@ -153,6 +153,7 @@ var SMP = (function () {
   }
   function release(pad, t) {}                                /* one-shots play to their end */
   function stopAll() {
+    stopAudition();
     if (!nodes) return;
     var t = now();
     for (var i = 0; i < N; i++) voices[i].forEach(function (v) { end(v, t, STOP); });
@@ -228,11 +229,47 @@ var SMP = (function () {
     save(); changed();
   }
 
+  /* ── audition ──
+     A sound that is not on a pad yet (the take in GET), heard on the sampler's own bus so it
+     sounds as it will on a pad. One at a time. Returns the function that stops it; `done` is
+     called once, when it ends or is stopped. */
+  var aud = null;
+  function stopAudition() {
+    var a = aud;
+    if (!a) return;
+    aud = null;
+    if (a.dead) return;
+    a.dead = true;
+    if (a.src) { var t = now(); try { a.vg.gain.cancelScheduledValues(t); a.vg.gain.setTargetAtTime(0, t, CUT.tc); a.src.stop(t + CUT.tail); } catch (e) {} }
+    if (a.done) a.done();
+  }
+  function audition(buffer, s, e, done) {
+    stopAudition();
+    var c = getAC(), a = { dead: false, src: null, vg: null, done: done };
+    aud = a;
+    function go() {
+      if (a.dead) return;
+      var g = graph(), src = c.createBufferSource(), vg = c.createGain(), at = c.currentTime;
+      var from = Math.max(0, Math.min(s, buffer.duration)), dur = Math.max(0.005, Math.min(e, buffer.duration) - from);
+      src.buffer = buffer; src.connect(vg); vg.connect(g.sum);
+      src.start(at, from, dur);
+      vg.gain.setTargetAtTime(0, at + dur - 0.005, CUT.tc);
+      a.src = src; a.vg = vg;
+      src.onended = function () {
+        try { vg.disconnect(); } catch (er) {}
+        if (aud === a) aud = null;
+        if (!a.dead) { a.dead = true; if (done) done(); }
+      };
+    }
+    if (c.state === 'running') go(); else c.resume().then(go, stopAudition);
+    return function () { if (aud === a) stopAudition(); };
+  }
+
   api = {
     get state() { return state; },
     get _nodes() { return nodes; },
     buffers: buffers, ready: ready, missing: missing, unread: unread,
-    play: play, release: release, stopAll: stopAll,
+    play: play, release: release, stopAll: stopAll, audition: audition,
     savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set,
     save: save,
     onHeard: function (cb) { heardCbs.push(cb); },

@@ -89,3 +89,26 @@
 
 /* five names in the tab bar: a little tighter so SAMPLER and BIRDBOX both fit a 375 px phone */
 #app.smp-on .tabs>.tab{letter-spacing:1px}
+
+/* ── GET: a sheet that rises over the pads, inside the tab ── */
+.smp-shade{position:absolute;inset:0;z-index:5;background:rgba(0,0,0,.28);touch-action:none}
+.smp-get{position:absolute;left:0;right:0;bottom:0;z-index:6;max-height:100%;overflow:hidden;background:var(--smp-cream);border-top:1px solid #000;
+  padding:10px 14px 14px;display:flex;flex-direction:column;gap:9px}
+.smp-get-head{display:flex;justify-content:space-between;align-items:center;font-size:11px;letter-spacing:1.2px;min-height:24px}
+#modSampler .smp-get-x{position:relative;width:24px;height:24px;font-size:13px}
+#modSampler .smp-get-x::after{content:'';position:absolute;inset:-10px}
+.smp-get-srcs{display:flex;border:1px solid #000}
+#modSampler .smp-get-srcs button{flex:1;height:26px;font-size:9px;letter-spacing:1px;border-left:1px solid #000}
+#modSampler .smp-get-srcs button:first-child{border-left:none}
+#modSampler .smp-get-srcs button.on{background:#000;color:var(--smp-cream)}
+.smp-get-src{display:flex;flex-direction:column;gap:9px}
+.smp-get-src:empty,.smp-take-slot:empty{display:none}
+.smp-get-row{display:flex;gap:8px;align-items:center}
+.smp-get-lab{font-size:9px;letter-spacing:.6px;color:#444}
+.smp-get-note{font-size:10px;color:#333;min-height:13px}
+.smp-get-pick{position:relative;cursor:pointer;height:30px!important}
+.smp-get-pick input{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
+.smp-take{display:flex;flex-direction:column;gap:9px}
+.smp-get .smp-screen{margin:0;height:112px}
+.smp-get .smp-wave{margin:0 0 4px}
+.smp-get .smp-get-row .smp-key{height:30px}

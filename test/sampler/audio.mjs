@@ -66,6 +66,17 @@ try {
   yes('S can never pass E, and neither leaves the sound', await run(p, `SMP.set(0, 's', 5); var a = [SMP.state.pads[0].s, SMP.state.pads[0].e]; SMP.set(0, 'e', 0.2); SMP.set(0, 's', 0.6);
     var b = [SMP.state.pads[0].s, SMP.state.pads[0].e]; SMP.set(0, 's', 0); SMP.set(0, 'e', 99);
     return a[0] <= a[1] - 0.01 + 1e-9 && b[1] === 0.2 && b[0] <= 0.19 + 1e-9 && SMP.state.pads[0].s === 0 && Math.abs(SMP.state.pads[0].e - 1) < 1e-6;`));
+  const au = await run(p, `SMP.stopAll(); await __w(150); var ends = 0, tap = FX.ports('sampler').tap;
+    var stop = SMP.audition(__sine(2, 300, 48000), 0.5, 1.5, function(){ ends++; }); await __w(200);
+    var heard = await __peak(tap, 150); stop(); stop(); await __w(150); var quiet = await __peak(tap, 100), e1 = ends;
+    SMP.audition(__sine(0.2, 300, 48000), 0, 0.2, function(){ ends++; }); await __w(500); var e2 = ends;       // runs out by itself
+    SMP.audition(__sine(2, 300, 48000), 0, 2, function(){ ends++; }); await __w(150);
+    SMP.audition(__sine(2, 300, 48000), 0, 2, function(){ ends++; }); await __w(150); var e3 = ends;           // a second one replaces the first
+    SMP.stopAll(); await __w(200);
+    return { heard: heard, quiet: quiet, e1: e1, e2: e2, e3: e3, e4: ends, after: await __peak(tap, 100) };`);
+  ok('a sound not yet on a pad can be auditioned on the sampler channel, and stopped', au.heard > 0.05 && au.quiet < 0.001 && au.e1 === 1, au);
+  ok('an audition tells its owner once when it ends, runs out or is replaced', au.e2 === 2 && au.e3 === 3, au);
+  ok('stop-all stops an audition too', au.e4 === 4 && au.after < 0.001, au);
   await p.load('/'); await ready('reloaded with a saved pad');
   yes('a saved pad is back after a reload, loaded without an audio context', await run(p, `await SMP.ready; return !!SMP.buffers[0] && !AC;`));
   await unlock();

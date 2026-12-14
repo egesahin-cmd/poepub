@@ -144,12 +144,25 @@ var SMPC = (function () {
     return out;
   }
   function memBytes(frames, ch) { return frames * ch * 4; }
+  /* A 16-bit PCM .wav file, channels interleaved. */
+  function wav(chans, sr) {
+    var ch = chans.length, n = ch ? chans[0].length : 0, bytes = n * ch * 2;
+    var out = new ArrayBuffer(44 + bytes), v = new DataView(out), i, c, o = 44;
+    function tag(at, t) { for (var k = 0; k < 4; k++) v.setUint8(at + k, t.charCodeAt(k)); }
+    tag(0, 'RIFF'); v.setUint32(4, 36 + bytes, true); tag(8, 'WAVE');
+    tag(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, ch, true);
+    v.setUint32(24, sr, true); v.setUint32(28, sr * ch * 2, true); v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true);
+    tag(36, 'data'); v.setUint32(40, bytes, true);
+    var pcm = chans.map(toPcm16);
+    for (i = 0; i < n; i++) for (c = 0; c < ch; c++) { v.setInt16(o, pcm[c][i], true); o += 2; }
+    return out;
+  }
 
   return {
     PADS: PADS, BLUE: BLUE, PAGES: PAGES, FITS: FITS, SRCS: SRCS, LIM: LIM,
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
-    toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes
+    toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = SMPC;

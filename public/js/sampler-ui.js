@@ -166,7 +166,7 @@ var SMPUI = (function () {
     /* strip */
     el.stop = add(h('button', 'smp-stop'), h('i')); el.stop.setAttribute('aria-label', 'Stop all');
     el.bpm = h('span', 'smp-bpm-n');
-    el.get = h('button', 'smp-key smp-get', 'GET');
+    el.get = h('button', 'smp-key smp-getkey', 'GET');
     el.dots = h('button', 'smp-dots smp-soon', String.fromCharCode(183, 183, 183)); el.dots.setAttribute('aria-label', 'More');
     add(root, add(h('div', 'smp-strip'), el.stop, add(h('div', 'smp-bpm'), el.bpm, h('small', '', 'BPM')), h('span', 'smp-sp'), el.get, el.dots));
     /* screen */
@@ -209,7 +209,9 @@ var SMPUI = (function () {
   }
 
   /* Pads answer the moment they are touched, several at once. A filled pad plays and becomes the
-     selected one. An empty pad opens GET when the finger lifts (a sheet must not open under it). */
+     selected one. An empty pad opens GET on the finished tap (its click), never on touch-down or
+     lift: the sheet rises under the finger, and a sheet that is already there when the browser
+     works out what was tapped takes the tap for one of its own keys. */
   function touchPad(b, i) {
     var held = null;
     b.addEventListener('pointerdown', function (ev) {
@@ -224,13 +226,11 @@ var SMPUI = (function () {
     function up(ev) {
       if (ev.pointerId !== held) return;
       held = null;
-      if (SMP.buffers[i]) { SMP.release(i); return; }
-      if (ev.type !== 'pointerup' || typeof SMPGET === 'undefined') return;
-      var r = b.getBoundingClientRect();
-      if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) SMPGET.open(i);
+      if (SMP.buffers[i]) SMP.release(i);
     }
     b.addEventListener('pointerup', up);
     b.addEventListener('pointercancel', up);
+    b.addEventListener('click', function () { if (!SMP.buffers[i] && typeof SMPGET !== 'undefined') SMPGET.open(i); });
     b.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
   }
   /* The pad the strip's GET key fills: the selected one if it is empty, else the first empty one,
