@@ -230,7 +230,10 @@ var SMPUI = (function () {
     /* NOISIFY */
     el.nzFill = h('div', 'smp-nz-fill'); el.nzThumb = h('div', 'smp-nz-thumb'); el.nzV = h('span', 'smp-nz-v', '0');
     el.nzTrack = add(h('div', 'smp-nz-track'), el.nzFill, el.nzThumb);
-    add(root, add(h('div', 'smp-nz smp-soon'), h('span', '', 'NOISIFY'), el.nzTrack, el.nzV));
+    el.nzTrack.setAttribute('role', 'slider'); el.nzTrack.setAttribute('aria-label', 'NOISIFY');
+    el.nzTrack.setAttribute('aria-valuemin', '0'); el.nzTrack.setAttribute('aria-valuemax', '100');
+    add(root, add(h('div', 'smp-nz'), h('span', '', 'NOISIFY'), el.nzTrack, el.nzV));
+    nzDrag(el.nzTrack);
 
     el.stop.addEventListener('pointerdown', function (ev) { ev.preventDefault(); SMP.stopAll(); });
     el.get.addEventListener('click', function () { if (typeof SMPGET === 'undefined') return; copyFrom = null; SMPGET.open(getTarget()); render(); });
@@ -444,7 +447,31 @@ var SMPUI = (function () {
   function render() {
     if (!mounted) return;
     el.bpm.textContent = typeof TF !== 'undefined' ? TF.state.bpm : 120;
-    paintPads(); paintModes(); paintScreen();
+    paintPads(); paintModes(); paintScreen(); paintNz();
+  }
+  /* ═══ NOISIFY ═══
+     Dragged from wherever the finger lands, by the distance it moves. The fader lies under the
+     thumbs: one that jumped to a touch would be set by every stray one. */
+  function paintNz() {
+    var v = st().noisify;
+    el.nzFill.style.width = v + '%'; el.nzThumb.style.left = v + '%';
+    el.nzV.textContent = v; el.nzTrack.setAttribute('aria-valuenow', v);
+  }
+  function nzDrag(track) {
+    var id = null, x0 = 0, v0 = 0;
+    track.addEventListener('pointerdown', function (ev) {
+      if (id !== null) return;
+      id = ev.pointerId; x0 = ev.clientX; v0 = st().noisify;
+      try { track.setPointerCapture(id); } catch (e) {}
+      ev.preventDefault();
+    });
+    track.addEventListener('pointermove', function (ev) {
+      if (ev.pointerId !== id) return;
+      var w = track.getBoundingClientRect().width || 1, v = Math.max(0, Math.min(100, Math.round(v0 + (ev.clientX - x0) / w * 100)));
+      if (v !== st().noisify) SMP.setNoisify(v);
+    });
+    function end(ev) { if (ev.pointerId === id) id = null; }
+    track.addEventListener('pointerup', end); track.addEventListener('pointercancel', end);
   }
 
   /* ═══ the menu behind the three dots: the selected pad, then the kit ═══

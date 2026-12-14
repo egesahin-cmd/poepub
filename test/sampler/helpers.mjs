@@ -54,5 +54,18 @@ window.__freq = function (node) {
   for (var i = 1; i < buf.length; i++) if (buf[i - 1] < 0 && buf[i] >= 0) { n++; if (first < 0) first = i; last = i; }
   return n > 1 ? (n - 1) * AC.sampleRate / (last - first) : 0;
 };
+/* the RMS at a node over ms: analyser windows read every 20 ms */
+window.__rms = function (node, ms) {
+  var an = __an(node);
+  return new Promise(function (res) {
+    var buf = new Float32Array(an.fftSize), s = 0, n = 0, end = performance.now() + ms;
+    (function poll() {
+      an.getFloatTimeDomainData(buf);
+      for (var i = 0; i < buf.length; i++) s += buf[i] * buf[i];
+      n += buf.length;
+      if (performance.now() < end) setTimeout(poll, 20); else res(Math.sqrt(s / n));
+    })();
+  });
+};
 window.__w = function (ms) { return new Promise(function (f) { setTimeout(f, ms); }); };
 1`;

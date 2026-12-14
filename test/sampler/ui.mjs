@@ -241,6 +241,18 @@ try {
   ok('ON switches the bank in; Q runs on a curve like NOISE\'s, FROM stops at TO, SPREAD reads in NOISE\'s unit', rk.on === true && rk.lit === true && rk.q === 59.13 && rk.lo === 32 && rk.hi === 32 && rk.spread === 50 &&
     rk.txt === '59,32,32,100,0.40,0.10,0', rk);
 
+  /* ── the NOISIFY fader ── */
+  const nzw = await p.ev(`document.querySelector('.smp-nz-track').getBoundingClientRect().width`);
+  yes('NOISIFY is live', await p.ev(`!document.querySelector('.smp-nz').classList.contains('smp-soon') && SMP.state.noisify === 0 && document.querySelector('.smp-nz-track').getAttribute('role') === 'slider'`));
+  await p.tap('.smp-nz-track');
+  const nzTap = await p.ev(`SMP.state.noisify`);
+  await p.drag('.smp-nz-track', 81, 0);
+  const nzd = await p.ev(`(function(){ return { v: SMP.state.noisify, fill: document.querySelector('.smp-nz-fill').style.width, thumb: document.querySelector('.smp-nz-thumb').style.left, txt: document.querySelector('.smp-nz-v').textContent, now: document.querySelector('.smp-nz-track').getAttribute('aria-valuenow') }; })()`);
+  const nzWant = Math.round(81 / nzw * 100);
+  ok('a touch on the fader moves nothing; a drag moves it by the distance dragged', nzTap === 0 && nzWant > 20 && nzd.v === nzWant && nzd.fill === nzWant + '%' && nzd.thumb === nzWant + '%' && nzd.txt === String(nzWant) && nzd.now === String(nzWant), [nzd, nzWant, nzw]);
+  await p.drag('.smp-nz-track', -400, 0);
+  yes('and it stops at 0', await p.ev(`SMP.state.noisify === 0 && document.querySelector('.smp-nz-v').textContent === '0' && document.querySelector('.smp-nz-fill').style.width === '0%'`));
+
   ok('edits survive a reload', await run(p, `SMP.set(0, 'pitch', -7); await SMP.savePad(10, __sine(0.2, 200, 8000), { name: 'a' }); await SMP.savePad(11, __sine(0.2, 300, 8000), { name: 'b' });
     await SMPS.delAudio(SMP.state.pads[10].id); await SMPS.delAudio(SMP.state.pads[11].id); SMPUI.select(0); SMPS.flush(); return true;`) &&
     (await p.load('/'), await until('reloaded', p, `typeof SMP === 'object' && typeof SMPUI === 'object'`), await p.ev(HELPERS), await run(p, `await SMP.ready; return SMP.state.pads[0].pitch === -7 && SMP.state.pads[0].hold === true;`)));

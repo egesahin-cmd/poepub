@@ -1957,6 +1957,7 @@ let nTransRAF=null;
 // Volume-Sweep LFO — a tremolo on the noise master gain whose PERIOD is the swept quantity
 let nsVsOn=false,nsVsAuto=false;
 let nsTremGain=null,nsTremSrc=null,nsTremDepth=null;
+let nsRunMute=null;   // between nMGain and the tremolo: see nsEnsureGraph
 let nsVsA=0.001,nsVsB=10;          // period targets in seconds (A=fast 1ms … B=slow 10000ms)
 let nsVsFader=0;                   // 0..1 manual position between A and B
 let nsVsDur=10,nsVsDir='fwd';
@@ -1996,16 +1997,19 @@ function applyNP(name){
   document.querySelectorAll('#modNoise .preset').forEach(b=>b.classList.toggle('on',b.textContent===name));
   updateNsBackground();
 }
-function toggleNoise(){
-  showNsBirdFlash();
-  const c=getAC();
-  if(nOn){nNodes.forEach(n=>{try{n.src.stop();}catch(e){}});nNodes=[];nTransActive=false;if(nTransRAF){cancelAnimationFrame(nTransRAF);nTransRAF=null;}nsVsStop();nOn=false;setPB('n',false);showNsBirdFlash();appAutoRecalc();return;}
-  if(!nMGain){nMGain=c.createGain();
+/* NOISE's graph and its ten band sources, split out of toggleNoise so that SAMPLER's NOISIFY can run
+   NOISE silently as its modulator (sampler-engine.js): it builds the graph, shuts nsRunMute and starts
+   its own set of sources, and never touches nOn, nNodes, the play button or the autogain. toggleNoise
+   tells it at both exits so it can hand over. Everything else here is as it was. */
+function nsEnsureGraph(c){
+  if(nMGain)return;
+  nMGain=c.createGain();
     nsTremGain=c.createGain();nsTremGain.gain.value=1;         // tremolo node — pass-through when off
     nsTremDepth=c.createGain();nsTremDepth.gain.value=0;       // depth (silent when off)
     nsTremSrc=c.createBufferSource();nsTremSrc.buffer=nsVsEnvBuf();nsTremSrc.loop=true;nsTremSrc.loopStart=0;nsVsLoop(nsTremSrc,1);
     nsTremSrc.connect(nsTremDepth);nsTremDepth.connect(nsTremGain.gain);
-    nMGain.connect(nsTremGain);fxTap('noise',nsTremGain);
+    nsRunMute=c.createGain();                                  // 1, except while NOISIFY runs NOISE silently
+    nMGain.connect(nsRunMute);nsRunMute.connect(nsTremGain);fxTap('noise',nsTremGain);
     nsTremSrc.start();
     if(nsVsOn)tremEngage(nsTremGain,nsTremDepth,true,true);
     /* RATIO FILTERING bank — built once here so it survives stop→play, and never disconnected:
@@ -2022,12 +2026,21 @@ function toggleNoise(){
       nsRfFilters.push(rfF);nsRfGains.push(rfG);
     }
     nsRfApply();
-  }
-  nMGain.gain.setTargetAtTime(v2g(nVol)*nMixPost,c.currentTime,.02);
+}
+function nsMkSources(c){
   const buf=mkNB(c);
-  nNodes=BANDS.map((fc,i)=>{const s=c.createBufferSource();s.buffer=buf;s.loop=true;const f=c.createBiquadFilter();f.type='bandpass';f.frequency.value=fc;f.Q.value=fc<100?.5:1.2;const g=c.createGain();g.gain.value=v2g(nSl[i]);s.connect(f);f.connect(g);g.connect(nsRfIn||nMGain);s.start();return{src:s,gain:g};});
+  return BANDS.map((fc,i)=>{const s=c.createBufferSource();s.buffer=buf;s.loop=true;const f=c.createBiquadFilter();f.type='bandpass';f.frequency.value=fc;f.Q.value=fc<100?.5:1.2;const g=c.createGain();g.gain.value=v2g(nSl[i]);s.connect(f);f.connect(g);g.connect(nsRfIn||nMGain);s.start();return{src:s,gain:g};});
+}
+function toggleNoise(){
+  showNsBirdFlash();
+  const c=getAC();
+  if(nOn){nNodes.forEach(n=>{try{n.src.stop();}catch(e){}});nNodes=[];nTransActive=false;if(nTransRAF){cancelAnimationFrame(nTransRAF);nTransRAF=null;}nsVsStop();nOn=false;setPB('n',false);showNsBirdFlash();appAutoRecalc();if(typeof SMP!=='undefined')SMP.noiseChanged();return;}
+  nsEnsureGraph(c);
+  nMGain.gain.setTargetAtTime(v2g(nVol)*nMixPost,c.currentTime,.02);
+  nNodes=nsMkSources(c);
   nOn=true;setPB('n',true);showNsBirdFlash();appAutoRecalc();
   if(nsTremGain&&AC)tremEngage(nsTremGain,nsTremDepth,nsVsOn,true);nsVsStart();nsTransResume();
+  if(typeof SMP!=='undefined')SMP.noiseChanged();
 }
 // The roll transition is torn down on stop, and again in restoreState's reset preamble — but nothing ever
 // re-armed it. After a stop->play (or an archive load) the loop was dead, so a "rate of change" change was

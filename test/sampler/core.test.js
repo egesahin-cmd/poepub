@@ -85,3 +85,10 @@ test('ratioFreqs: fund x ratio x 2^oct, spread pins band 1, out of range is capp
   const e = C.ratioFreqs([1, 2, 3], 10, 0, 0); assert.deepEqual(e.ok.slice(0, 4), [false, true, true, false]); assert.equal(e.freq[0], 20);   // 10 Hz is under the floor; a short list leaves the rest muted
   const f = C.ratioFreqs(r, 49, -1, -0.2); assert.equal(f.freq[0], 24.5); assert.ok(f.freq[1] < 49);
 });
+
+test('noisify: a quarter turn from all sample to all noise, at equal power', () => {
+  assert.deepEqual(C.noisify(0), { dry: 1, depth: 0 });
+  assert.ok(C.noisify(100).dry < 1e-12); assert.equal(C.noisify(100).depth, 1);
+  const h = C.noisify(50); assert.ok(Math.abs(h.dry * h.dry + h.depth * h.depth - 1) < 1e-12); assert.ok(Math.abs(h.dry - h.depth) < 1e-12);
+  assert.deepEqual(C.noisify(-20), { dry: 1, depth: 0 }); assert.equal(C.noisify(400).depth, 1);
+});

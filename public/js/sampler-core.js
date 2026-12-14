@@ -151,6 +151,13 @@ var SMPC = (function () {
     return { freq: freq, ok: ok };
   }
 
+  /* NOISIFY's fader as a quarter turn: the sample's own level (dry) against the depth of NOISE's
+     modulation. dry^2 + depth^2 = 1, so with a modulator of unit RMS the loudness stays level. */
+  function noisify(v) {
+    var th = Math.max(0, Math.min(100, +v || 0)) / 100 * Math.PI / 2;
+    return { dry: Math.cos(th), depth: Math.sin(th) };
+  }
+
   /* ── knobs to units ───────────────────────────────────────────────────────
      Pad settings are stored as knob positions; these are what they mean. */
   function rate(pitch, fine) { return Math.pow(2, (pitch * 100 + fine) / 1200); }
@@ -206,7 +213,7 @@ var SMPC = (function () {
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
-    EQ: EQ, ratioFreqs: ratioFreqs,
+    EQ: EQ, ratioFreqs: ratioFreqs, noisify: noisify,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav
   };
 })();

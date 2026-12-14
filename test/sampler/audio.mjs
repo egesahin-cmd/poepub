@@ -187,6 +187,43 @@ try {
     SMP.setRatio('lo', 3); SMP.setRatio('hi', 20); SMP.setRatio('q', 900); SMP.setRatio('oct', 9); SMP.setRatio('mix', -5); var c = [SMP.state.ratio.q, SMP.state.ratio.oct, SMP.state.ratio.mix].join();
     SMP.setRatio('q', 40); SMP.setRatio('oct', 1); SMP.setRatio('mix', 60); SMPS.flush(); return [a, b, c];`);
   ok('FROM never passes TO, and every setting stays inside its range', lim[0] === '20,20' && lim[1] === '20,20' && lim[2] === '200,4,0', lim);
+
+  /* ── NOISIFY: the sampler's level cross-modulated with NOISE's signal. A looping tone plays throughout. ── */
+  const nz = await run(p, `var w = __w, o = {}, N = SMP._nodes.nz, st = FX.ports('sampler').tap, nt = FX.ports('noise').tap, i;
+    function mute() { return typeof nsRunMute !== 'undefined' && nsRunMute ? nsRunMute.gain.value : 1; }
+    SMP.setBus('hi', 0); await SMP.savePad(2, __sine(4, 440, 48000), { name: 'tone' }); SMP.set(2, 'loop', true); SMP.play(2); await w(300);
+    o.tap0 = N.on; o.shadow0 = N.shadow.length; o.mute0 = mute(); o.nOn0 = nOn; o.stage0 = [N.stage.gain.value, N.depth.gain.value].join(); o.rms0 = await __rms(st, 600);
+    SMP.setNoisify(60); await w(400); o.tap60 = N.on; o.shadow60 = N.shadow.length; o.mute60 = mute(); o.nOn60 = nOn; o.noisePeak = await __peak(nt, 200); o.btnLit = document.getElementById('nPB').classList.contains('on');
+    o.stage60 = Math.abs(N.stage.gain.value - Math.cos(0.3 * Math.PI)) < 1e-3 && Math.abs(N.depth.gain.value - Math.sin(0.3 * Math.PI)) < 1e-3;
+    SMP.setNoisify(100); await w(400); o.rms100 = await __rms(st, 600); o.lvl = N.lvl.gain.value;
+    toggleNoise(); await w(400); o.shadowOn = N.shadow.length; o.muteOn = mute(); o.noiseHeard = await __peak(nt, 200); o.nOnOn = nOn; o.rmsOn = await __rms(st, 600);
+    toggleNoise(); await w(400); o.shadowBack = N.shadow.length; o.nOnBack = nOn; o.muteBack = mute();
+    var was = nSl.slice(); for (i = 0; i < nSl.length; i++) nSl[i] = 0; await w(900); o.rmsDead = await __rms(st, 300);
+    for (i = 0; i < nSl.length; i++) nSl[i] = was[i]; o.rmsAfter = await __rms(st, 300); await w(900); o.rmsAgain = await __rms(st, 600);
+    SMP.setNoisify(0); await w(500); o.tapEnd = N.on; o.shadowEnd = N.shadow.length; o.muteEnd = mute(); o.rmsEnd = await __rms(st, 400); o.saved = SMP.state.noisify;
+    SMP.setNoisify(250); o.clamp = SMP.state.noisify; SMP.setNoisify(0); await w(400);
+    SMP.stopAll(); await w(200); return o;`);
+  const dB = (a, b) => 20 * Math.log10(a / b);
+  if (process.env.SMP_SHOW) console.log('noisify', JSON.stringify(nz));
+  ok('at 0 NOISE is untouched: no tap, no shadow, mute open', nz.tap0 === false && nz.shadow0 === 0 && nz.mute0 === 1 && nz.nOn0 === false && nz.stage0 === '1,0', nz);
+  ok('at 60 with NOISE stopped it runs silently: shadow on, NOISE channel silent, button not lit', nz.tap60 === true && nz.shadow60 === 10 && nz.mute60 === 0 && nz.noisePeak < 0.001 && nz.nOn60 === false && nz.btnLit === false && nz.stage60 === true, nz);
+  ok('loudness stays about level across the fader', nz.rms0 > 0.02 && Math.abs(dB(nz.rms100, nz.rms0)) < 3, [dB(nz.rms100, nz.rms0), nz]);
+  ok('starting NOISE by hand takes over: shadow gone, mute open, NOISE heard', nz.shadowOn === 0 && nz.muteOn > 0.99 && nz.noiseHeard > 0.01 && nz.nOnOn === true && Math.abs(dB(nz.rmsOn, nz.rms0)) < 3, nz);
+  ok('stopping NOISE hands back to the silent run', nz.shadowBack === 10 && nz.nOnBack === false && nz.muteBack === 0, nz);
+  ok('the silent run follows NOISE\'s band faders: all down at 100 leaves nothing', nz.rmsDead < nz.rms0 * 0.05, nz);
+  ok('and when NOISE comes back the level does not jump', dB(nz.rmsAfter, nz.rms0) < 10 && Math.abs(dB(nz.rmsAgain, nz.rms0)) < 3, [dB(nz.rmsAfter, nz.rms0), dB(nz.rmsAgain, nz.rms0), nz]);
+  ok('back at 0 everything is let go, and the sampler is as it was', nz.tapEnd === false && nz.shadowEnd === 0 && nz.muteEnd === 1 && Math.abs(dB(nz.rmsEnd, nz.rms0)) < 0.2 && nz.saved === 0 && nz.clamp === 100, nz);
+  const order = await run(p, `var w = __w, o = {}, tap = FX.ports('sampler').tap, i, k;
+    var fr = SMPC.ratioFreqs(HARMONIC_LISTS[multiHarmonicIdx].ratios, multiFundamental, 1, 0.05).freq, f = Math.round(fr[6] * 4) / 4;
+    await SMP.savePad(2, __sine(4, f, 48000), { name: 'on a band' }); SMP.set(2, 'loop', true);
+    SMP.setRatio('mix', 100); SMP.setRatio('on', true); SMP.setNoisify(100); SMP.play(2); await w(900);
+    var an = AC.createAnalyser(); an.fftSize = 8192; an.smoothingTimeConstant = 0; tap.connect(an); var buf = new Float32Array(an.frequencyBinCount), acc = new Float64Array(an.frequencyBinCount);
+    for (k = 0; k < 14; k++) { await w(180); an.getFloatFrequencyData(buf); for (i = 0; i < buf.length; i++) acc[i] += Math.pow(10, buf[i] / 10); }
+    function at(hz) { var b = Math.round(hz * an.fftSize / AC.sampleRate), s = 0; for (var j = b - 2; j <= b + 2; j++) s += acc[j]; return 10 * Math.log10(s); }
+    o.band = at(fr[6]); o.far = at(12000); o.first = SMP.NZ_FIRST; tap.disconnect(an);
+    SMP.stopAll(); SMP.setNoisify(0); SMP.setRatio('on', false); SMP.setRatio('mix', 60); await w(400); await SMP.clearPad(2); SMP.setBus('hi', 6); SMP.setNoisify(30); SMPS.flush(); return o;`);
+  /* a tone on a band, all noise: bank last, nothing is left far above its bands (about 25 dB down); bank first, the noise would be as loud up there as on the band */
+  ok('NOISIFY comes before the ratio filter: the bank still carves the noisified sound', order.first === true && order.band - order.far > 12, order);
   await p.load('/'); await ready('reloaded with a saved pad');
   yes('a saved pad is back after a reload, loaded without an audio context', await run(p, `await SMP.ready; return !!SMP.buffers[0] && !AC;`));
   yes('a REV pad has its reversed copy again after a reload, still without an audio context', await run(p, `return !!SMP._rev(1) && SMP._rev(1).length === Math.round(0.8 * 48000) && !AC;`));
@@ -195,6 +232,8 @@ try {
   ok('the bus volume is read at boot, before the engine exists: the mixer fader is already in place', boot === '70,70,30%,70,6', boot);
   yes('and it plays', await run(p, `SMP.play(0); await __w(250); return (await __peak(FX.ports('sampler').tap, 150)) > 0.05;`));
   yes('the saved EQ is on the bus when it is built', await p.ev(`SMP._nodes.eq.hi.gain.value === 6 && Math.abs(SMP._nodes.vol.gain.value - v2g(70)) < 1e-6`));
+  const nzBoot = await p.ev(`(function(){ var N = SMP._nodes.nz; return { v: SMP.state.noisify, on: N.on, shadow: N.shadow.length, mute: nsRunMute.gain.value, dry: Math.abs(N.stage.gain.value - Math.cos(0.15 * Math.PI)) < 1e-6, nOn: nOn }; })()`);
+  ok('a saved NOISIFY is back with the first hit: the stage is set and NOISE runs silently', nzBoot.v === 30 && nzBoot.on === true && nzBoot.shadow === 10 && nzBoot.mute === 0 && nzBoot.dry === true && nzBoot.nOn === false, nzBoot);
   const rfBoot = await p.ev(`(function(){ var r = SMP.state.ratio, rf = SMP._nodes.rf; return { saved: [r.on, r.q, r.lo, r.hi, r.mix, r.tilt, r.spread, r.oct].join(), q: rf.filters[4].Q.value, dry: rf.dry.gain.value, wet: rf.wet.gain.value,
     f: Math.abs(rf.filters[0].frequency.value - multiFundamental * HARMONIC_LISTS[multiHarmonicIdx].ratios[0] * 2) }; })()`);
   ok('the ratio filter comes back as it was left, and its bank is built with those settings, not glided to them', rfBoot.saved === 'false,40,3,20,60,-30,25,1' && rfBoot.q === 40 && rfBoot.dry === 1 && rfBoot.wet === 0 && rfBoot.f < 0.01, rfBoot);
