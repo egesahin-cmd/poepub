@@ -120,6 +120,99 @@ try {
     odd.textMsg === 'Could not read this file. Use MP4, M4A, MP3 or WAV' && odd.movMsg === odd.textMsg && odd.noTake === true && odd.sheet === true, odd);
   ok('8 kHz and 96 kHz files keep their length, stereo stays stereo', odd.k8 === true && odd.k96 === true && Math.abs(odd.k8dur - 1) < 0.002 && Math.abs(odd.k96dur - 1) < 0.002 && odd.st === true && odd.stCh === 2, odd);
 
+  /* ── PAD and ENV pages, the mode keys, the ··· menu (pad 01 holds 'hum', 2 s; pad 04 holds 'dbl') ── */
+  const names = await p.ev(`(function(){ SMPUI.select(0); var o = {}; ['pad', 'env'].forEach(function (pg) { SMPUI.page(pg);
+    o[pg] = [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-top')).map(function(e){ return e.textContent; }).join(); o[pg + 'On'] = document.querySelector('.smp-pg.on').dataset.p; });
+    o.vals = [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-lbl')).map(function(e){ return e.textContent; }).join();
+    o.live = ['pad', 'env'].every(function (pg) { return !document.querySelector('.smp-pg[data-p="' + pg + '"]').classList.contains('smp-soon'); }); return o; })()`);
+  ok('PAD has VOL PITCH FINE TONE; ENV has ATTACK DECAY BEND BEND TIME', names.pad === 'VOL,PITCH,FINE,TONE' && names.env === 'ATTACK,DECAY,BEND,BEND TIME' && names.padOn === 'pad' && names.envOn === 'env' && names.live === true, names);
+  ok('ENV reads a new pad as: no attack, full decay, no bend', names.vals === '0 ms,full,0,30 ms', names);
+  await p.ev(`SMPUI.page('pad'); window.__kn = document.querySelector('.smk[data-k="pitch"]'); 1`);
+  await p.drag('.smk[data-k="pitch"]', 0, -40);
+  await p.drag('.smk[data-k="tone"]', 0, 40);
+  const kn = await p.ev(`(function(){ var q = SMP.state.pads[0], o = { pitch: q.pitch, tone: q.tone, same: __kn.isConnected && __kn === document.querySelector('.smk[data-k="pitch"]'),
+      txt: [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-lbl')).map(function(e){ return e.textContent; }).join(), api: SMPUI.knobs.pad.pitch.get() };
+    SMPUI.select(3); o.other = SMPUI.knobs.pad.pitch.get(); SMPUI.select(0); o.back = SMPUI.knobs.pad.pitch.get(); return o; })()`);
+  ok('a knob is dragged up and down, writes the pad and reads out in its own units', kn.pitch === 12 && kn.tone === -50 && kn.txt === '80,+12,0,lp 2.0k' && kn.api === 12, kn);
+  ok('turning a knob never rebuilds the page under the finger; another pad shows its own values', kn.same === true && kn.other === 0 && kn.back === 12, kn);
+  await p.ev(`SMP.set(0, 'tone', 0); 1`);
+  await p.tap('.smp-mode[data-k="hold"]');
+  ok('HOLD key writes the pad, and DECAY then reads RELEASE', await p.ev(`SMP.state.pads[SMP.state.sel].hold === true && (SMPUI.page('env'), document.querySelectorAll('.smp-screen .fxk-top')[1].textContent === 'RELEASE')`));
+  yes('the HOLD key stays down, and RELEASE at the top of its travel reads off, not full', await p.ev(`document.querySelector('.smp-mode[data-k="hold"]').classList.contains('on') && document.querySelectorAll('.smp-screen .smk .fxk-lbl')[1].textContent === 'off'`));
+  await p.tap('.smp-mode[data-k="loop"]'); await p.tap('.smp-mode[data-k="rev"]');
+  const mk = await p.ev(`(function(){ var q = SMP.state.pads[0], o = { loop: q.loop, rev: q.rev, copy: !!SMP._rev(0), mark: document.querySelector('.smp-pad[data-i="0"] .smp-pt').textContent,
+      on: ['hold', 'loop', 'rev'].map(function (k) { return document.querySelector('.smp-mode[data-k="' + k + '"]').classList.contains('on'); }).join(), warp: document.querySelector('.smp-mode[data-k="warp"]').classList.contains('smp-soon') };
+    SMPUI.select(3); o.other = ['hold', 'loop', 'rev'].map(function (k) { return document.querySelector('.smp-mode[data-k="' + k + '"]').classList.contains('on'); }).join();
+    SMPUI.select(5); o.idle = ['hold', 'loop', 'rev'].every(function (k) { return document.querySelector('.smp-mode[data-k="' + k + '"]').classList.contains('smp-idle'); });
+    SMPUI.select(0); o.live = ['hold', 'loop', 'rev'].every(function (k) { return !document.querySelector('.smp-mode[data-k="' + k + '"]').classList.contains('smp-idle'); }); return o; })()`);
+  ok('LOOP and REV keys write the pad; the keys show the selected pad and rest on an empty one; WARP is not live yet', mk.loop === true && mk.rev === true && mk.copy === true && /∞/.test(mk.mark) &&
+    mk.on === 'true,true,true' && mk.other === 'false,false,false' && mk.idle === true && mk.live === true && mk.warp === true, mk);
+  yes('with LOOP on and HOLD off the DECAY knob has nothing to act on, and shows it', await p.ev(`(function(){ SMPUI.page('env'); SMP.set(0, 'hold', false); var k = document.querySelector('.smk[data-k="dec"]'), dead = k.classList.contains('fxk-inert');
+    SMP.set(0, 'hold', true); return dead && !k.classList.contains('fxk-inert'); })()`));
+  await p.tap('.smp-mode[data-k="loop"]'); await p.tap('.smp-mode[data-k="rev"]');
+  const full = await run(p, `var o = { off: [SMP.state.pads[0].loop, SMP.state.pads[0].rev, SMP._rev(0)] }, cap = SMPC.LIM.mem; SMPC.LIM.mem = SMP.mem() + 10;
+    document.querySelector('.smp-mode[data-k="rev"]').click(); SMPC.LIM.mem = cap; await __w(50);
+    o.rev = SMP.state.pads[0].rev; o.on = document.querySelector('.smp-mode[data-k="rev"]').classList.contains('on'); o.says = (document.querySelector('.smp-screen .smp-note') || {}).textContent; return o;`);
+  ok('a second tap switches a mode off; REV that would not fit in memory says so and stays off', full.off[0] === false && full.off[1] === false && full.off[2] === null && full.rev === false && full.on === false && full.says === 'Memory is full. Clear a pad first', full);
+
+  await p.ev(`SMPUI.page('wave'); 1`);
+  await p.tap('.smp-dots');
+  const mn = await run(p, `await __w(100); var m = document.querySelector('.smp-menu'); if (!m) return 'no menu';
+    return { items: [].slice.call(m.querySelectorAll('[data-a]')).map(function(b){ return b.dataset.a + (b.classList.contains('smp-soon') ? '-' : ''); }).join(), head: m.querySelector('.smp-menu-head').textContent, store: m.querySelector('.smp-menu-store').textContent };`);
+  ok('the ··· key opens the menu for the selected pad, with the storage line', mn.items === 'info,copy,clear,wav,backup-,restore-' && /PAD 01/.test(mn.head) && /hum/.test(mn.head) &&
+    (mn.store === 'storage: kept' || mn.store === 'storage: may be cleared, add to Home Screen'), mn);
+  await p.tap('.smp-menu [data-a="info"]');
+  yes('INFO gives the name, the length and where the sound came from', await p.ev(`(function(){ var t = document.querySelector('.smp-menu-info').textContent; return /hum/.test(t) && /2\\.00 s/.test(t) && /file/.test(t); })()`));
+  await p.tap('.smp-menu-x');
+  await p.ev(`SMP.state.pads[3].meta = { src: 'freesound', name: 'dbl', author: 'someone', licence: 'CC BY 4.0', url: 'https://freesound.org/s/1/' }; SMPUI.select(3); 1`);
+  await p.tap('.smp-dots'); await p.tap('.smp-menu [data-a="info"]');
+  yes('for a Freesound sound INFO also gives the author, the licence and the page address', await p.ev(`(function(){ var b = document.querySelector('.smp-menu-info'), t = b.textContent, a = b.querySelector('a');
+    return /someone/.test(t) && /CC BY 4\\.0/.test(t) && !!a && a.getAttribute('href') === 'https://freesound.org/s/1/' && a.target === '_blank'; })()`));
+  await p.tap('.smp-shade');
+  yes('a tap beside the menu shuts it', await p.ev(`!document.querySelector('.smp-menu') && !document.querySelector('.smp-shade')`));
+
+  await p.ev(`SMPUI.select(0); __hits.length = 0; SMP._onPlay = function (i) { __hits.push(i); }; 1`);
+  await p.tap('.smp-dots'); await p.tap('.smp-menu [data-a="copy"]');
+  const cp0 = await p.ev(`[!document.querySelector('.smp-menu'), (document.querySelector('.smp-screen .smp-say') || {}).textContent]`);
+  await p.tap('.smp-pad[data-i="3"]');
+  const cp1 = await p.ev(`[SMP.state.sel, __hits.length, (document.querySelector('.smp-screen .smp-note') || {}).textContent, !!document.querySelector('.smp-copy-x')]`);
+  await p.tap('.smp-pad[data-i="6"]');
+  const cp2 = await run(p, `await __w(50); return { same: SMP.state.pads[6].id === SMP.state.pads[0].id && SMP.buffers[6] === SMP.buffers[0], sel: SMP.state.sel, hits: __hits.length, get: SMPGET.target,
+    over: !document.querySelector('.smp-copy-x'), says: (document.querySelector('.smp-screen .smp-note') || {}).textContent, hold: SMP.state.pads[6].hold };`);
+  ok('COPY TO shuts the menu and asks for an empty pad', cp0[0] === true && cp0[1] === 'tap an empty pad to copy 01 there', cp0);
+  ok('a full pad is refused while copying: nothing plays, nothing is replaced', cp1[0] === 0 && cp1[1] === 0 && cp1[2] === 'Pad 04 is full. Clear it first' && cp1[3] === true, cp1);
+  ok('an empty pad takes the copy with its settings, becomes the selected pad, and GET stays shut', cp2.same === true && cp2.sel === 6 && cp2.hits === 0 && cp2.get === -1 && cp2.over === true && cp2.says === 'Copied to pad 07' && cp2.hold === true, cp2);
+  await p.tap('.smp-dots'); await p.tap('.smp-menu [data-a="copy"]'); await p.tap('.smp-copy-x');
+  await p.tap('.smp-pad[data-i="3"]', 60, 80);
+  const cx = await p.ev(`(function(){ var r = [!document.querySelector('.smp-copy-x'), __hits.join(), SMP.state.sel]; SMP._onPlay = null; return r; })()`);
+  ok('CANCEL leaves copying, and pads play again', cx[0] === true && cx[1] === '3' && cx[2] === 3, cx);
+  await p.tap('.smp-stop', 60, 150);
+
+  await p.ev(`SMPUI.select(6); 1`);
+  await p.tap('.smp-dots'); await p.tap('.smp-menu [data-a="clear"]');
+  const c1 = await p.ev(`[!!SMP.buffers[6], document.querySelector('.smp-menu [data-a="clear"]').textContent]`);
+  await p.tap('.smp-menu [data-a="clear"]');
+  const c2 = await run(p, `await __w(100); return [SMP.buffers[6] === null, !document.querySelector('.smp-menu'), !!SMP.buffers[0], (document.querySelector('.smp-screen .smp-note') || {}).textContent];`);
+  ok('CLEAR asks once, then empties the pad and shuts the menu', c1[0] === true && c1[1] === 'CLEAR PAD 07? TAP AGAIN' && c2[0] === true && c2[1] === true && c2[2] === true && c2[3] === 'Cleared pad 07', [c1, c2]);
+  await p.tap('.smp-dots');
+  yes('for an empty pad the menu offers nothing to do with it', await p.ev(`['info', 'copy', 'clear', 'wav'].every(function (a) { return document.querySelector('.smp-menu [data-a="' + a + '"]').classList.contains('smp-idle'); }) && /empty/.test(document.querySelector('.smp-menu-head').textContent)`));
+  await p.tap('.smp-menu-x');
+
+  await p.ev(`SMPUI.select(0); SMP.set(0, 's', 0.5); window.__dl = []; HTMLAnchorElement.prototype.click = function () { __dl.push([this.download, this.href]); }; 1`);
+  await p.tap('.smp-dots'); await p.tap('.smp-menu [data-a="wav"]');
+  const wv = await run(p, `await __w(100); if (!__dl.length) return 'no download'; var ab = await (await fetch(__dl[0][1])).arrayBuffer(), dv = new DataView(ab), q = SMP.state.pads[0], b = SMP.buffers[0];
+    var frames = Math.round(q.e * b.sampleRate) - Math.round(q.s * b.sampleRate);
+    return { name: __dl[0][0], riff: String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)), sr: dv.getUint32(24, true), srWant: b.sampleRate, ch: dv.getUint16(22, true), bytes: ab.byteLength, want: 44 + frames * b.numberOfChannels * 2, chWant: b.numberOfChannels,
+      shut: !document.querySelector('.smp-menu'), says: (document.querySelector('.smp-screen .smp-note') || {}).textContent, s: q.s };`);
+  ok('EXPORT WAV hands over S to E as a WAV file named after the pad', wv.name === 'hum.wav' && wv.riff === 'RIFF' && wv.sr === wv.srWant && wv.ch === wv.chWant && wv.bytes === wv.want && wv.s > 0.4 && wv.shut === true && wv.says === 'Exported hum.wav', wv);
+
+  ok('edits survive a reload', await run(p, `SMP.set(0, 'pitch', -7); await SMP.savePad(10, __sine(0.2, 200, 8000), { name: 'a' }); await SMP.savePad(11, __sine(0.2, 300, 8000), { name: 'b' });
+    await SMPS.delAudio(SMP.state.pads[10].id); await SMPS.delAudio(SMP.state.pads[11].id); SMPUI.select(0); SMPS.flush(); return true;`) &&
+    (await p.load('/'), await until('reloaded', p, `typeof SMP === 'object' && typeof SMPUI === 'object'`), await p.ev(HELPERS), await run(p, `await SMP.ready; return SMP.state.pads[0].pitch === -7 && SMP.state.pads[0].hold === true;`)));
+  await p.ev(`try{dismissLanding()}catch(e){}; 1`);
+  await p.tap('.tab[data-tab="sampler"]');
+  yes('pads whose sound has gone from the phone are named once, on the screen', await run(p, `await __w(200); return (document.querySelector('.smp-screen .smp-note') || {}).textContent === 'pads 11, 12 lost their sound' && SMP.buffers[10] === null;`));
+
   /* On a small phone the sheet rises right under the finger that asked for it. That same tap must not press a key in it. */
   await until('small phone: the sheet code is there', s, `typeof SMPGET === 'object' && typeof SMP === 'object'`);
   await s.ev(`window.__in = []; document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.smp-get')) __in.push(e.target.className || e.target.tagName); }, true); 1`);
@@ -129,6 +222,26 @@ try {
     ghost.push(await s.ev(`(function(){ var r = [SMPGET.target, !!document.querySelector('.smp-get'), __in.join()]; SMPGET.close(); __in.length = 0; return r; })()`));
   }
   ok('the tap that opens GET never presses anything inside it', ghost.every((g, k) => g[0] === [0, 1, 2, 3, 4, 7][k] && g[1] === true && g[2] === ''), ghost);
+
+
+  /* the small phone again, now with p's saved pads: every new page has to fit the 110 px screen */
+  await run(p, `SMPS.flush(); return true;`);
+  await s.load('/'); await until('small phone: reloaded', s, `typeof SMP === 'object' && typeof SMPUI === 'object'`);
+  await s.ev(`try{dismissLanding()}catch(e){}; switchTab('sampler'); 1`);
+  await run(s, `await SMP.ready; SMPUI.select(0); return true;`);
+  for (const pg of ['pad', 'env']) {
+    ok(pg + ' page fits the 110 px screen', await s.ev(`SMPUI.select(0); SMPUI.page('${pg}'); (function(){ var sc = document.querySelector('.smp-screen').getBoundingClientRect(), ks = [].slice.call(document.querySelectorAll('.smp-screen .smk'));
+      return sc.height === 110 && ks.length === 4 && ks.every(function(k, i){ var r = k.getBoundingClientRect(); return r.top >= sc.top && r.bottom <= sc.bottom && r.left >= sc.left && r.right <= sc.right && (i === 0 || r.left >= ks[i - 1].getBoundingClientRect().right); }); })()`));
+  }
+  await s.tap('.smp-dots');
+  yes('the menu fits the small phone', await s.ev(`(function(){ var m = document.querySelector('.smp-menu'); if (!m) return 'no menu'; var r = m.getBoundingClientRect();
+    return r.top >= 0 && r.bottom <= innerHeight && [].slice.call(m.querySelectorAll('[data-a], .smp-menu-store')).every(function (b) { var q = b.getBoundingClientRect(); return q.top >= r.top && q.bottom <= r.bottom && q.left >= 0 && q.right <= innerWidth; }); })()`));
+  await s.tap('.smp-menu [data-a="info"]');
+  yes('and still does with INFO open', await s.ev(`(function(){ var r = document.querySelector('.smp-menu').getBoundingClientRect(), q = document.querySelector('.smp-menu-store').getBoundingClientRect(); return r.top >= 0 && q.bottom <= innerHeight && document.querySelector('.smp-menu-info').textContent.length > 10; })()`));
+  await s.tap('.smp-menu-x');
+  await run(s, `SMPS.flush(); return true;`);
+  ok('COPY duplicates, CLEAR empties and frees the audio', await run(p, `await SMP.copyPad(0, 9); var id = SMP.state.pads[9].id, same = id === SMP.state.pads[0].id;
+    await SMP.clearPad(9); var kept = !!(await SMPS.getAudio(id)); await SMP.clearPad(0); return same && kept && (await SMPS.getAudio(id)) === null;`));
 
   ok('no page errors', off.errors.length + p.errors.length + s.errors.length === 0, [off.errors, p.errors, s.errors]);
   await p.load('/?sampler=off'); yes('?sampler=off removes it', await p.ev(`!document.querySelector('.tab[data-tab="sampler"]')`));
