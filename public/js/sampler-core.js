@@ -1,0 +1,155 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   SAMPLER, the pure half: state and its normalising, layout arithmetic,
+   waveform and PCM helpers. No browser objects in here, so all of it is
+   unit-tested in Node (test/sampler/core.test.js), as tenface.js's TF._ is.
+
+   Loaded as a CLASSIC script, and only on a phone where the sampler is
+   switched on (see the loader at the end of index.html).
+   Spec: docs/superpowers/specs/2026-12-14-sampler-design.md
+   ═══════════════════════════════════════════════════════════════════════════ */
+var SMPC = (function () {
+  'use strict';
+  var PADS = 16, BLUE = '#2438c9';
+  var PAGES = ['wave', 'pad', 'time', 'env', 'bus', 'ratio'];
+  var FITS = ['tape', 'beats', 'smooth'];
+  var SRCS = ['file', 'mic', 'inside', 'link', 'freesound'];
+  /* seconds, and bytes of float data held in memory */
+  var LIM = { pad: 30, mem: 120e6, mic: 60, inside: 60, link: 90, fs: 60, file: 300 };
+
+  /* ── state ────────────────────────────────────────────────────────────────
+     s, e are seconds into the pad's own buffer. att, dec, bendT are knob
+     positions 0..100 (the engine maps them to times). */
+  function pad() {
+    return { id: null, name: '', s: 0, e: 0, vol: 80, pitch: 0, fine: 0, tone: 0,
+             hold: false, loop: false, rev: false, att: 0, dec: 100, bend: 0, bendT: 30,
+             warp: false, fit: 'tape', speed: 100, bpm: null, bpmBy: null, beats: null, meta: null };
+  }
+  function defaults() {
+    var s = { v: 1, sel: 0, page: 'wave', src: 'file', pads: [],
+              bus: { vol: 80, lo: 0, mid: 0, hi: 0 },
+              ratio: { on: false, q: 12, lo: 1, hi: 32, mix: 100, tilt: 40, spread: 0, oct: 0 },
+              noisify: 0 };
+    for (var i = 0; i < PADS; i++) s.pads.push(pad());
+    return s;
+  }
+
+  /* Saved data is untrusted: every field falls back to its default on its own,
+     so one bad value never costs the user the rest of their kit. */
+  function num(v, lo, hi, d) { return typeof v === 'number' && isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; }
+  function int(v, lo, hi, d) { return Math.round(num(v, lo, hi, d)); }
+  function bool(v, d) { return typeof v === 'boolean' ? v : d; }
+  function str(v, max, d) { return typeof v === 'string' ? v.slice(0, max) : d; }
+  function pick(v, list, d) { return list.indexOf(v) >= 0 ? v : d; }
+  function obj(v) { return v && typeof v === 'object' ? v : {}; }
+  function normPad(o) {
+    o = obj(o);
+    var d = pad(), meta = null;
+    if (o.meta && typeof o.meta === 'object') { try { meta = JSON.parse(JSON.stringify(o.meta)); } catch (e) { meta = null; } }
+    return {
+      id: typeof o.id === 'string' && o.id ? o.id.slice(0, 40) : null,
+      name: str(o.name, 24, d.name),
+      s: num(o.s, 0, 3600, d.s), e: num(o.e, 0, 3600, d.e),
+      vol: num(o.vol, 0, 100, d.vol), pitch: int(o.pitch, -24, 24, d.pitch), fine: int(o.fine, -50, 50, d.fine),
+      tone: int(o.tone, -100, 100, d.tone),
+      hold: bool(o.hold, d.hold), loop: bool(o.loop, d.loop), rev: bool(o.rev, d.rev),
+      att: num(o.att, 0, 100, d.att), dec: num(o.dec, 0, 100, d.dec),
+      bend: int(o.bend, -24, 24, d.bend), bendT: num(o.bendT, 0, 100, d.bendT),
+      warp: bool(o.warp, d.warp), fit: pick(o.fit, FITS, d.fit), speed: num(o.speed, 50, 200, d.speed),
+      bpm: typeof o.bpm === 'number' && isFinite(o.bpm) ? Math.max(20, Math.min(999, o.bpm)) : null,
+      bpmBy: pick(o.bpmBy, ['auto', 'hand'], null),
+      beats: typeof o.beats === 'number' && isFinite(o.beats) ? int(o.beats, 1, 256, 1) : null,
+      meta: meta
+    };
+  }
+  function normalize(str_) {
+    var o; try { o = JSON.parse(str_); } catch (e) { o = null; }
+    o = obj(o);
+    var d = defaults(), b = obj(o.bus), r = obj(o.ratio), pads = Array.isArray(o.pads) ? o.pads : [];
+    return {
+      v: 1,
+      sel: int(o.sel, 0, PADS - 1, d.sel),
+      page: pick(o.page, PAGES, d.page),
+      src: pick(o.src, SRCS, d.src),
+      pads: d.pads.map(function (z, i) { return normPad(pads[i]); }),
+      bus: { vol: num(b.vol, 0, 100, d.bus.vol), lo: num(b.lo, -12, 12, 0), mid: num(b.mid, -12, 12, 0), hi: num(b.hi, -12, 12, 0) },
+      ratio: { on: bool(r.on, false), q: num(r.q, 1, 200, d.ratio.q), lo: int(r.lo, 1, 32, d.ratio.lo), hi: int(r.hi, 1, 32, d.ratio.hi),
+               mix: num(r.mix, 0, 100, d.ratio.mix), tilt: num(r.tilt, -100, 100, d.ratio.tilt),
+               spread: num(r.spread, -100, 100, d.ratio.spread), oct: int(r.oct, -4, 4, d.ratio.oct) },
+      noisify: num(o.noisify, 0, 100, d.noisify)
+    };
+  }
+  function serialize(s) { return JSON.stringify(s); }
+
+  /* ── layout ───────────────────────────────────────────────────────────────
+     Under the tab bar the fixed zones are: strip 42, screen + 8, page row 29,
+     mode keys 38, NOISIFY 36 and 14 of pad margins. The pad grid takes what is
+     left: 14 px each side, 6 px between pads. The screen is 150 px when that
+     leaves pads of at least 48 px, otherwise 110. */
+  var Z = { strip: 42, gap: 8, pages: 29, modes: 38, nz: 36, margins: 14, side: 14, between: 6, maxW: 480, minPad: 48 };
+  function padFor(w, h, tabH, screen) {
+    var fixed = Z.strip + screen + Z.gap + Z.pages + Z.modes + Z.nz + Z.margins;
+    var gaps = Z.between * 3;
+    return Math.floor(Math.min((Math.min(w, Z.maxW) - Z.side * 2 - gaps) / 4, (h - tabH - fixed - gaps) / 4));
+  }
+  function layout(w, h, tabH) {
+    var p = padFor(w, h, tabH, 150);
+    if (p >= Z.minPad) return { screen: 150, pad: p };
+    return { screen: 110, pad: padFor(w, h, tabH, 110) };
+  }
+
+  /* ── waveform ─────────────────────────────────────────────────────────────
+     peaks: n columns of (min, max), interleaved. */
+  function peaks(data, n) {
+    var out = new Float32Array(n * 2), len = data.length;
+    for (var c = 0; c < n; c++) {
+      var a = Math.floor(c * len / n), b = Math.max(a + 1, Math.floor((c + 1) * len / n)), lo = 0, hi = 0;
+      if (a < len) { lo = hi = data[a]; }
+      for (var i = a + 1; i < b && i < len; i++) { var v = data[i]; if (v < lo) lo = v; else if (v > hi) hi = v; }
+      out[c * 2] = lo; out[c * 2 + 1] = hi;
+    }
+    return out;
+  }
+  /* The nearest index z (within win samples of i) where the signal changes sign
+     between z and z + 1; i itself when there is none. */
+  function snapZero(data, i, win) {
+    var last = data.length - 2;
+    for (var d = 0; d <= win; d++) {
+      var b = i + d, a = i - d;
+      if (b >= 0 && b <= last && data[b] * data[b + 1] <= 0) return b;
+      if (a >= 0 && a <= last && data[a] * data[a + 1] <= 0) return a;
+    }
+    return i;
+  }
+  /* Where the sound is: s a little before the first sample over -50 dBFS, e a
+     little after the last. Marker positions only: nothing is cut. */
+  var TRIM = { level: Math.pow(10, -50 / 20), pad: 0.005 };
+  function trimPoints(data, sr) {
+    var n = data.length, first = -1, last = -1, i;
+    for (i = 0; i < n; i++) if (Math.abs(data[i]) > TRIM.level) { first = i; break; }
+    if (first < 0) return { s: 0, e: n / sr };
+    for (i = n - 1; i >= first; i--) if (Math.abs(data[i]) > TRIM.level) { last = i; break; }
+    return { s: Math.max(0, first / sr - TRIM.pad), e: Math.min(n / sr, (last + 1) / sr + TRIM.pad) };
+  }
+
+  /* ── PCM ──────────────────────────────────────────────────────────────────
+     Audio is stored as 16-bit PCM (a quarter of the float size on disk). */
+  function toPcm16(f) {
+    var out = new Int16Array(f.length);
+    for (var i = 0; i < f.length; i++) { var v = f[i]; out[i] = Math.round((v > 1 ? 1 : v < -1 ? -1 : v) * 32767); }
+    return out;
+  }
+  function fromPcm16(p) {
+    var out = new Float32Array(p.length);
+    for (var i = 0; i < p.length; i++) out[i] = Math.max(-1, p[i] / 32767);
+    return out;
+  }
+  function memBytes(frames, ch) { return frames * ch * 4; }
+
+  return {
+    PADS: PADS, BLUE: BLUE, PAGES: PAGES, FITS: FITS, SRCS: SRCS, LIM: LIM,
+    pad: pad, defaults: defaults, normalize: normalize, serialize: serialize,
+    layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
+    toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes
+  };
+})();
+if (typeof module !== 'undefined' && module.exports) module.exports = SMPC;
