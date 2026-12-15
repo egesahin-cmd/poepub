@@ -24,6 +24,7 @@ var SMPGET = (function () {
     tooLong: 'Longer than 5 minutes. Cut it shorter first',
     norec: 'Recording did not start. Tap the screen and try again',
     nothing: 'Nothing was recorded',
+    https: 'Recording needs the https address of this site',
     busy: 'Something is being recorded already',
     micBlocked: 'The microphone is blocked for this site',
     micNone: 'No microphone was found',
@@ -252,7 +253,7 @@ var SMPGET = (function () {
     open(pad, st.was === 'mic' ? 'mic' : 'inside');
     if (!el) return;
     if (st.take) { say(''); take(st.take.buffer, st.take.meta); }
-    else say(st.failed ? SAY.norec : SAY.nothing);
+    else say(st.why === 'https' ? SAY.https : st.failed ? SAY.norec : SAY.nothing);
   });
 
   /* ═══ MIC ═══

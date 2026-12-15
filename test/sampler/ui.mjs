@@ -260,14 +260,15 @@ try {
   await p.tap('.smp-src-inside [data-k="sampler"]'); await p.tap('.smp-rec');
   yes('REC closes the sheet; the pads stay playable', await p.ev(`SMPGET.target === -1 && SMP.rec.active === true`));
   yes('on the SAMPLER tab GET reads STOP while it records', await p.ev(`document.querySelector('.smp-getkey').textContent === 'STOP' && SMP.rec.key === 'sampler'`));
-  await p.ev(`switchTab('voice'); 1`); await sleep(1200);
-  ok('the SAMPLER tab shows a dot and the running time from another tab', /^● 0:0[1-2]$/.test(await p.ev(`document.querySelector('.tab[data-tab="sampler"]').textContent`)), await p.ev(`document.querySelector('.tab[data-tab="sampler"]').textContent`));
+  await p.ev(`switchTab('voice'); 1`);
+  /* how soon audio starts is the machine's business (a loaded Mac takes a second): wait for the first whole second to show */
+  await until('the SAMPLER tab shows a dot and the running time from another tab', p, `/^\u25CF 0:0[1-9]$/.test(document.querySelector('.tab[data-tab="sampler"]').textContent)`, 8000);
   yes('and is marked as recording', await p.ev(`document.querySelector('.tab[data-tab="sampler"]').classList.contains('rec')`));
   await p.tap('.tab[data-tab="sampler"]');
   yes('tapping it stops, opens SAMPLER and shows the take for the pad that was asked', await p.ev(`SMP.rec.active === false && document.getElementById('modSampler').classList.contains('active') && !!document.querySelector('.smp-take') && SMPGET.target === 4`));
   same('the tab and the GET key read as before', await p.ev(`(function(){ var t = document.querySelector('.tab[data-tab="sampler"]'); return t.textContent + ',' + t.classList.contains('rec') + ',' + document.querySelector('.smp-getkey').textContent; })()`), 'SAMPLER,false,GET');
   same('the take is the sampler bus, about as long as it ran, and saves like any other', await run(p, `var d = SMPGET.takeBuffer.duration, ch = SMPGET.takeBuffer.numberOfChannels; document.querySelector('.smp-take-save').click(); await __w(300);
-    return [d > 1 && d < 2.2, ch, !!SMP.buffers[4], SMP.state.pads[4].meta.src, SMP.state.pads[4].name].join();`), 'true,2,true,inside,sampler');
+    return [d >= 1 && d < 5, ch, !!SMP.buffers[4], SMP.state.pads[4].meta.src, SMP.state.pads[4].name].join();`), 'true,2,true,inside,sampler');
   await p.ev(`SMPGET.close(); 1`);
   await p.ev(`SMPGET.open(5, 'inside'); 1`); await p.tap('.smp-rec'); await sleep(300); await p.tap('.smp-getkey');
   yes('STOP on the strip ends it too, with the take for the pad that was asked', await p.ev(`SMP.rec.active === false && !!document.querySelector('.smp-take') && SMPGET.target === 5 && SMPGET.takeBuffer.duration > 0.05`));

@@ -580,6 +580,8 @@ var SMP = (function () {
     if (rec) return Promise.resolve(false);
     var c = getAC(), tap = o.stream ? null : tapOf(key);
     if (!o.stream && !tap) return Promise.resolve(false);
+    /* A page that is not on https (or localhost) has no AudioWorklet: say so instead of trying. */
+    if (!c.audioWorklet) { recSay({ take: null, was: key, pad: o.pad >= 0 ? o.pad : -1, failed: true, why: 'https' }); return Promise.resolve(false); }
     var r = { key: key, n: o.mono ? 1 : 2, sr: c.sampleRate, frames: 0, blocks: [], shown: 0, level: 0, node: null, sink: null, tap: tap, own: !!o.stream,
               pad: o.pad >= 0 ? o.pad : -1, meta: o.stream ? { src: 'mic', name: 'mic' } : { src: 'inside', name: key, bpm: tfBpm() } };
     r.cap = Math.max(1, Math.round((+o.max > 0 ? +o.max : SMPC.LIM.inside) * r.sr));

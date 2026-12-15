@@ -235,6 +235,10 @@ try {
     var began = SMP.rec.start('sampler'), armed = SMP.rec.active; await __w(3600); var o = { armed: armed, active: SMP.rec.active, began: await began, msg: SMPGET.msg, sheet: !!document.querySelector('.smp-get'), take: SMPGET.takeBuffer };
     AC.resume = real; await AC.resume(); await __w(300); return o;`);
   ok('a recording that cannot begin gives up after three seconds and says so', stuck.armed === true && stuck.active === false && stuck.began === false && stuck.msg === 'Recording did not start. Tap the screen and try again' && stuck.sheet === true && stuck.take === null, stuck);
+  /* On a plain http address (a phone on the home network) the browser has no AudioWorklet at all. */
+  const hs = await run(p, `SMPGET.close(); Object.defineProperty(AC, 'audioWorklet', { value: undefined, configurable: true });
+    var a = await SMP.rec.start('sampler'), o = [a, SMP.rec.active, SMPGET.msg, SMPGET.target >= 0].join('|'); delete AC.audioWorklet; SMPGET.close(); return o + '|' + (typeof AC.audioWorklet);`);
+  ok('where the browser offers no recorder (plain http) the sheet says what is needed', hs === 'false|false|Recording needs the https address of this site|true|object', hs);
   ok('a take recorded while TRACKER runs remembers its tempo', await run(p, `TF.setBpm(97); TF.play(); await SMP.rec.start('all'); await new Promise(function(f){ setTimeout(f, 200); }); var r = await SMP.rec.stop(); TF.stop(); return r.meta.bpm;`) === 97);
   await p.ev(`SMPGET.close(); 1`);
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
