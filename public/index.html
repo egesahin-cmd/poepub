@@ -1071,6 +1071,11 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bac
         </div>
       </div>
     </div>
+    <div class="maths-slider-wrap" id="msNoiseModWrap">
+      <span class="ms-unit">%</span><span class="ms-label"><span style="color:#fff">NOISE</span> modulation</span>
+      <input type="range" id="multiNoiseModR" min="0" max="100" value="0" oninput="mathsSetNoiseMod(+this.value)">
+      <span class="ms-val" id="msNoiseModVal">0</span>
+    </div>
     <div class="maths-slider-wrap" id="msMasterWrap">
       <div class="ms-hdr"><span class="ns-hdr-left"><span class="ms-label" id="msFmDepthLabel">fm depth</span><span class="ns-sep">/</span><button class="pulse-lbl" id="muFiltBtn" onclick="muFiltToggle()" aria-pressed="false">filter</button></span><span class="ms-unit" id="msFmDepthUnit">%</span></div>
       <input type="range" id="multiFmDepthR" min="0" max="100" value="50" oninput="mathsSetFmDepth(+this.value)">
@@ -1103,11 +1108,6 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bac
       <div id="multiDualRange" style="position:relative;height:36px;width:100%;touch-action:none"></div>
       <span class="ms-val" id="msVolMinVal">65</span>
       <span class="ms-val" id="msVolMaxVal">100</span>
-    </div>
-    <div class="maths-slider-wrap" id="msNoiseModWrap">
-      <span class="ms-unit">%</span><span class="ms-label">noise modulation</span>
-      <input type="range" id="multiNoiseModR" min="0" max="100" value="0" oninput="mathsSetNoiseMod(+this.value)">
-      <span class="ms-val" id="msNoiseModVal">0</span>
     </div>
     <div class="ms-toggle-row"><span class="ms-tlabel">Volume Sweep &mdash; Carriers Only</span><button class="ms-toggle" id="mVolCarBtn" onclick="mathsToggleVolScope()">OFF</button></div>
     <div class="ms-toggle-row"><span class="ms-tlabel">Multi-AutoGain</span><button class="ms-toggle on" id="mAutoBtn" onclick="toggleMultiAuto()">ON</button></div>

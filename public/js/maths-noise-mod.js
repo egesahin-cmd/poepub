@@ -7,7 +7,7 @@
 
      nsRfDry + nsRfWet -> tap -> lvl (1 / RMS) -> clip at 4 x RMS -> out -> o.nm (Hz) -> o.osc.frequency
 
-   The fader ("noise modulation", in the MATHS settings panel, 0..100) says how far each oscillator
+   The fader ("NOISE modulation", on the MATHS panel between pulse and fm depth, 0..100) says how far each oscillator
    is thrown from its pitch: dev(). It is frequency modulation, so an oscillator's amplitude does
    not move; what moves is how much of each tone is still a tone. (The autogain does give way from
    about 45 up, by 3.4 dB at 100: an oscillator thrown through zero rings the 20 Hz high-pass to

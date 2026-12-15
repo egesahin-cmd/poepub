@@ -29,14 +29,24 @@ try {
   await p.ev(HELPERS); await p.ev(`try{dismissLanding()}catch(e){}; 1`);
 
   /* ── cold: a number and a fader, no sound made for it ── */
-  const cold = await p.ev(`(function(){ var r = document.getElementById('multiNoiseModR'), w = r && r.closest('#mathsSettings'), l = r && r.parentNode.querySelector('.ms-label');
-    var o = { zero: multiNoiseMod, panel: !!w, label: l && l.textContent, range: r && [r.min, r.max, r.value].join() };
+  const cold = await p.ev(`(function(){ var r = document.getElementById('multiNoiseModR'), w = r && r.parentNode, l = w && w.querySelector('.ms-label');
+    var o = { zero: multiNoiseMod, main: !!(r && r.closest('#modMulti .maths-sliders')) && !r.closest('#mathsSettings'), prev: w && w.previousElementSibling.id, next: w && w.nextElementSibling.id,
+      label: l && l.textContent, name: l && l.firstElementChild && l.firstElementChild.textContent, range: r && [r.min, r.max, r.value].join() };
     mathsSetNoiseMod(40); o.set = multiNoiseMod; o.thumb = r && r.value; o.read = document.getElementById('msNoiseModVal').textContent;
     mathsSetNoiseMod(250); o.hi = multiNoiseMod; mathsSetNoiseMod(-3); o.lo = multiNoiseMod;
     r.value = 45; r.dispatchEvent(new Event('input')); o.typed = multiNoiseMod; o.typedRead = document.getElementById('msNoiseModVal').textContent;
     o.ac = !AC; o.noise = !nMGain; o.on = MNM._.on(); o.row = LINK._.rows.filter(function (x) { return x.id === 'mu.nm'; }).length;
     mathsSetNoiseMod(0); return o; })()`);
-  ok('a fader called noise modulation sits in the MATHS settings panel, 0 to 100, at 0', cold && cold.zero === 0 && cold.panel === true && cold.label === 'noise modulation' && cold.range === '0,100,0', cold);
+  ok('a fader called NOISE modulation sits on the MATHS panel itself, under pulse and over fm depth, 0 to 100, at 0', cold && cold.zero === 0 && cold.main === true && cold.prev === 'muVsPanel' && cold.next === 'msMasterWrap' &&
+    cold.label === 'NOISE modulation' && cold.name === 'NOISE' && cold.range === '0,100,0', cold);
+  /* the footer grew by a row: on the smallest phone the grid above it gives way, and nothing has to scroll */
+  const sm = await page('/', { width: 375, height: 553 });
+  await until('small phone: the code arrives', sm, `typeof MNM === 'object' && typeof switchTab === 'function'`);
+  await sm.ev(`try{dismissLanding()}catch(e){}; switchTab('multi'); 1`); await sleep(300);
+  const fit = await sm.ev(`(function(){ var rs = ['muVsStrip', 'msNoiseModWrap', 'msMasterWrap', 'msVolumeWrap'].map(function (id) { return document.getElementById(id).getBoundingClientRect(); });
+    var hs = [].slice.call(document.querySelectorAll('#modMulti .maths-cell')).map(function (c) { return c.getBoundingClientRect().height; }), col = document.getElementById('muCol');
+    return { order: rs.every(function (r, i) { return i === 0 || r.top >= rs[i - 1].bottom - 1; }), bottom: Math.round(rs[3].bottom), view: innerHeight, cells: hs.length, minCell: Math.round(Math.min.apply(null, hs)), scroll: col.scrollHeight - col.clientHeight }; })()`);
+  ok('375 x 553: pulse, NOISE modulation, fm depth and volume stack without overlap, all on screen, and the operator cells keep their 36 px', fit.order === true && fit.bottom <= fit.view && fit.cells > 0 && fit.minCell >= 36 && fit.scroll <= 1, fit);
   ok('it moves the number, the thumb and the readout, and stays inside its range', cold.set === 40 && cold.thumb === '40' && cold.read === '40' && cold.hi === 100 && cold.lo === 0 && cold.typed === 45 && cold.typedRead === '45', cold);
   ok('with MATHS stopped it wakes nothing: no audio context, no NOISE graph, not engaged', cold.ac === true && cold.noise === true && cold.on === false, cold);
   ok('LINK carries it as one row', cold.row === 1, cold);
@@ -51,6 +61,9 @@ try {
     function mute() { return typeof nsRunMute !== 'undefined' && nsRunMute ? nsRunMute.gain.value : 1; }
     ${PATCH}
     multiToggle(); mt = FX.ports('multi').tap; await w(500);
+    /* a loaded machine can take seconds to let the first sound through: wait for the tone itself, not for a pause */
+    for (var tries = 0; tries < 40 && (await __peak(mt, 150)) < 0.2; tries++) await w(100);
+    await w(300);
     o.f = car.freq; o.at0 = [MNM._.on(), !nMGain, multiOscs.every(function (x) { return !x.nm; })].join();
     o.rms0 = await __rms(mt, 500); o.pk0 = await __peak(mt, 300); o.t0 = await __tonal(mt, 490);
     mathsSetNoiseMod(40); await w(600);
