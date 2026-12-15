@@ -38,7 +38,7 @@ export const PROBES = {
   // stage 4: MATHS
   'mu.fund': [110, 49], 'mu.wv': [1, 3, 0], 'mu.hi': [3, 0, 1],
   'mu.dur': [0.1, 12.34, 30, 5], 'mu.vrate': [0.05, 7.5, 60, 5], 'mu.vr': [[10, 40], [65, 100]],
-  'mu.vco': [1, 0], 'mu.auto': [0, 1], 'mu.fmd': [0, 80, 100, 50], 'mu.filt': [[20, 70], [0, 100]], 'mu.filt.on': [1, 0], 'mu.set.open': [1, 0],
+  'mu.vco': [1, 0], 'mu.auto': [0, 1], 'mu.fmd': [0, 80, 100, 50], 'mu.nm': [35, 100, 0], 'mu.filt': [[20, 70], [0, 100]], 'mu.filt.on': [1, 0], 'mu.set.open': [1, 0],
   'mu.vs.on': [1, 0], 'mu.vs.perosc': [0, 1], 'mu.vs.auto': [1, 0], 'mu.vs.a': [0.2, 0.001], 'mu.vs.b': [3, 10], 'mu.vs.dur': [2.5, 10],
   'mu.vs.dir': ['pp', 'fwd'], 'mu.vs.fader': [300, 500], 'mu.vs.env': [[0.3, 0.02], [0.002, 0.15]], 'mu.vs.open': [1, 0], 'mu.vs.t0': [4000.5, 0],
   // the operator list: [masterId, cell, ratio, wave (-1 = follow the module), muted, target Hz]

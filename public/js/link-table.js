@@ -215,6 +215,7 @@
   flag('mu.vco', function () { return muVolCarriersOnly; }, function () { mathsToggleVolScope(); });
   flag('mu.auto', function () { return multiAutoOn; }, function () { toggleMultiAuto(); });
   setting('mu.fmd', function () { return multiFmDepth; }, function (v) { mathsSetFmDepth(v); });
+  setting('mu.nm', function () { return multiNoiseMod; }, function (v) { mathsSetNoiseMod(v); });
   setting('mu.filt', function () { return [multiFiltLo, multiFiltHi]; }, function (v) { multiFiltLo = v[0]; multiFiltHi = v[1]; syncFiltRange(); multiFiltApply(); });
   flag('mu.filt.on', function () { return muFiltOn; }, function () { muFiltToggle(); });
   flag('mu.set.open', function () { return mathsSettingsOn; }, function () { toggleMathsSettings(); });

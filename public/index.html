@@ -1104,6 +1104,11 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bac
       <span class="ms-val" id="msVolMinVal">65</span>
       <span class="ms-val" id="msVolMaxVal">100</span>
     </div>
+    <div class="maths-slider-wrap" id="msNoiseModWrap">
+      <span class="ms-unit">%</span><span class="ms-label">noise modulation</span>
+      <input type="range" id="multiNoiseModR" min="0" max="100" value="0" oninput="mathsSetNoiseMod(+this.value)">
+      <span class="ms-val" id="msNoiseModVal">0</span>
+    </div>
     <div class="ms-toggle-row"><span class="ms-tlabel">Volume Sweep &mdash; Carriers Only</span><button class="ms-toggle" id="mVolCarBtn" onclick="mathsToggleVolScope()">OFF</button></div>
     <div class="ms-toggle-row"><span class="ms-tlabel">Multi-AutoGain</span><button class="ms-toggle on" id="mAutoBtn" onclick="toggleMultiAuto()">ON</button></div>
     <div class="ms-toggle-row"><span class="ms-tlabel"><span style="color:#111">MATHS</span> to <span style="color:#2d6a4e">BIRDBOX</span> Duration</span><button class="ms-toggle" id="mathsRatioBtn" onclick="toggleBbDurMode()">OFF</button></div>
@@ -1600,7 +1605,15 @@ var multiAutoLast=null;
    ringing on a frequency-modulated signal. That ringing SATURATES early rather than scaling with
    depth — 1.02 at depth 0, 1.05 at 10, 1.11 at 15, 1.21 at 20, 1.36 by 25, and no worse (1.23) at
    100 — so a margin linear in depth was far too generous exactly where the ringing peaks. */
-function multiHeadroom(){return 0.95-0.23*Math.min(1,multiFmDepth/25);}
+function multiHeadroom(){
+  var h=0.95-0.23*Math.min(1,multiFmDepth/25);
+  /* Noise modulation throws an oscillator through zero, and multiHP then rings to nearly twice its
+     amplitude. Measured on one carrier at full level (2026-12-15, worst of 49 / 490 / 3920 Hz):
+     x1.10 at 25, x1.24 at 40, x1.49 at 50, x1.65 at 60, x1.78 at 75, x1.91 at 100. The two margins
+     do not multiply: both are the same filters ringing on a signal that stays inside its amplitude. */
+  if(multiNoiseMod>0){var t=Math.max(0,Math.min(1,(multiNoiseMod-10)/80));h=Math.min(h,0.95/(1+0.95*t*t*(3-2*t)));}
+  return h;
+}
 function multiAutoRecalc(){
   if(!multiAutoGn||!AC)return;
   var target=1.0;
@@ -1997,9 +2010,10 @@ function applyNP(name){
   document.querySelectorAll('#modNoise .preset').forEach(b=>b.classList.toggle('on',b.textContent===name));
   updateNsBackground();
 }
-/* NOISE's graph and its ten band sources, split out of toggleNoise so that something else can run
-   NOISE silently as a modulator: it builds the graph, shuts nsRunMute and starts its own set of
-   sources, and never touches nOn, nNodes, the play button or the autogain. */
+/* NOISE's graph and its ten band sources, split out of toggleNoise so that MATHS' noise modulation
+   (maths-noise-mod.js) can run NOISE silently as its modulator: it builds the graph, shuts nsRunMute
+   and starts its own set of sources, and never touches nOn, nNodes, the play button or the autogain.
+   toggleNoise tells it at both exits so it can hand over. Everything else here is as it was. */
 function nsEnsureGraph(c){
   if(nMGain)return;
   nMGain=c.createGain();
@@ -2007,7 +2021,7 @@ function nsEnsureGraph(c){
     nsTremDepth=c.createGain();nsTremDepth.gain.value=0;       // depth (silent when off)
     nsTremSrc=c.createBufferSource();nsTremSrc.buffer=nsVsEnvBuf();nsTremSrc.loop=true;nsTremSrc.loopStart=0;nsVsLoop(nsTremSrc,1);
     nsTremSrc.connect(nsTremDepth);nsTremDepth.connect(nsTremGain.gain);
-    nsRunMute=c.createGain();                                  // 1, except while NOISE runs silently as a modulator
+    nsRunMute=c.createGain();                                  // 1, except while noise modulation runs NOISE silently
     nMGain.connect(nsRunMute);nsRunMute.connect(nsTremGain);fxTap('noise',nsTremGain);
     nsTremSrc.start();
     if(nsVsOn)tremEngage(nsTremGain,nsTremDepth,true,true);
@@ -2033,12 +2047,13 @@ function nsMkSources(c){
 function toggleNoise(){
   showNsBirdFlash();
   const c=getAC();
-  if(nOn){nNodes.forEach(n=>{try{n.src.stop();}catch(e){}});nNodes=[];nTransActive=false;if(nTransRAF){cancelAnimationFrame(nTransRAF);nTransRAF=null;}nsVsStop();nOn=false;setPB('n',false);showNsBirdFlash();appAutoRecalc();return;}
+  if(nOn){nNodes.forEach(n=>{try{n.src.stop();}catch(e){}});nNodes=[];nTransActive=false;if(nTransRAF){cancelAnimationFrame(nTransRAF);nTransRAF=null;}nsVsStop();nOn=false;setPB('n',false);showNsBirdFlash();appAutoRecalc();if(typeof MNM!=='undefined')MNM.sync();return;}
   nsEnsureGraph(c);
   nMGain.gain.setTargetAtTime(v2g(nVol)*nMixPost,c.currentTime,.02);
   nNodes=nsMkSources(c);
   nOn=true;setPB('n',true);showNsBirdFlash();appAutoRecalc();
   if(nsTremGain&&AC)tremEngage(nsTremGain,nsTremDepth,nsVsOn,true);nsVsStart();nsTransResume();
+  if(typeof MNM!=='undefined')MNM.sync();
 }
 // The roll transition is torn down on stop, and again in restoreState's reset preamble — but nothing ever
 // re-armed it. After a stop->play (or an archive load) the loop was dead, so a "rate of change" change was
@@ -2509,6 +2524,7 @@ const MU_CHECKER=[0,2,5,7,8,10,13,15];
 let multiOpSeq=0;              // monotonic id source: an array index is never an identity
 let multiRouteEpoch=0;         // bumped by every mutation; a stale async rewire bails on it
 let multiFmDepth=50;           // global FM DEPTH, 0..100
+let multiNoiseMod=0;           // noise modulation, 0..100: NOISE into every oscillator's frequency (maths-noise-mod.js)
 let muSelIdx=-1;               // index of the SELECTED op (tap), or -1
 // MATHS 8-channel stochastic volume sweeper: each osc drifts toward its own random target on its own
 // clock, forever. Same shape as the noise 10-band sweeper (randomizeNoise/nsTransTick); it REPLACED
@@ -2550,6 +2566,7 @@ function multiMakeOp(ratio,cell,muted){
    oscillators, because fmGain holds a live connection into their frequency param. */
 function multiDisposeOp(o){
   if(!o)return;
+  if(typeof MNM!=='undefined')MNM.drop(o);     // its noise-modulation depth holds a connection into o.osc too
   try{if(o.lfoSrc){o.lfoSrc.stop();o.lfoSrc.disconnect();}}catch(e){}
   [o.lfoDepth,o.lfoGain,o.carGain,o.fmGain,o.gain,o.osc].forEach(function(n){try{if(n)n.disconnect();}catch(e){}});
   o.lfoSrc=o.lfoDepth=o.lfoGain=o.carGain=o.fmGain=o.gain=o.osc=null;
@@ -2703,7 +2720,9 @@ function multiToggle(){
     multiFundCommit();                         // the glide dies here; the next play starts from its target
     muVolStop();
     muVsStop(false);
-    mathsSetPowerUI(false);renderMulti();multiAutoRecalc();appAutoRecalc();return;
+    mathsSetPowerUI(false);renderMulti();multiAutoRecalc();appAutoRecalc();
+    if(typeof MNM!=='undefined')MNM.sync();   // noise modulation lets NOISE go
+    return;
   }
   if(!multiMGain){multiMGain=c.createGain();multiAutoGn=c.createGain();multiAutoGn.gain.value=1.0;multiHP=c.createBiquadFilter();multiHP.type='highpass';multiHP.Q.value=0.707;multiHP.frequency.value=filterV2F(multiFiltLo);
     multiLP=c.createBiquadFilter();multiLP.type='lowpass';multiLP.Q.value=0.707;multiLP.frequency.value=filterV2F(multiFiltHi);
@@ -2722,6 +2741,7 @@ function multiToggle(){
   mathsSetPowerUI(true);renderMulti();multiAutoRecalc();appAutoRecalc();
   muVsApplyTrem();muVsStart();
   muVolSeed();muVolStart();
+  if(typeof MNM!=='undefined')MNM.sync();     // noise modulation takes NOISE up, playing or not
 }
 function multiMuteToggle(idx){
   var o=multiOscs[idx];if(!o)return;o.muted=!o.muted;
@@ -3467,7 +3487,7 @@ function captureState(){
     nrf:nsRfEnabled?1:0,nrfq:nsRfQ,nrflo:nsRfLo,nrfhi:nsRfHi,nrfm:nsRfMix,nrft:nsRfTilt,nrfo:nsRfOct,nrfs:nsRfSpread,
     mv:multiMVol,mw:multiWv,md:multiDur,mvm:multiVolMin,mvx:multiVolMax,mvr:muVolDur,
     mvse:muVsOn?1:0,mvsau:muVsAuto?1:0,mvsa:muVsA,mvsb:muVsB,mvsf:muVsFader,mvsd:muVsDur,mvsr:DIR_ENC[muVsDir]||'fwd',mvsatk:muVsAtk,mvsdec:muVsDec,mvsp:muVsPerOsc?1:0,
-    mhi:multiHarmonicIdx,mfu:multiFundamental,mor:multiRatios(),mfl:multiFiltLo,mfh:multiFiltHi,bfr:bbFqRatio,mfmd:multiFmDepth,mvco:muVolCarriersOnly?1:0,
+    mhi:multiHarmonicIdx,mfu:multiFundamental,mor:multiRatios(),mfl:multiFiltLo,mfh:multiFiltHi,bfr:bbFqRatio,mfmd:multiFmDepth,mnm:multiNoiseMod,mvco:muVolCarriersOnly?1:0,
     brl:bbRangeLo,brh:bbRangeHi,bfl:bbFiltLo,bfh:bbFiltHi,bpdl:bbPauseLo,bpdh:bbPauseHi,
     mr:multiOscs.map(function(o){return{f:o.freq,v:o.vol,m:o.muted?1:0,p:o.p,w:o.wv};}),
     xm:appMasterVol,
@@ -3509,6 +3529,7 @@ function restoreState(o){
   multiHarmonicIdx=o.mhi!=null?o.mhi:0;
   multiFundamental=o.mfu!=null?o.mfu:25;multiFundFrom=multiFundamental;multiFundTo=multiFundamental;
   multiFmDepth=o.mfmd!=null?+o.mfmd:50;muVolCarriersOnly=!!o.mvco;
+  multiNoiseMod=o.mnm!=null?Math.max(0,Math.min(100,Math.round(+o.mnm)||0)):0;   // archives from before it load as 0
   multiHarmonicSweep=false;
   var mor=o.mor&&o.mor.length?o.mor.slice():[];
   /* Length-agnostic: the old ===8 gates silently fell back to a fresh random 8, so any archive at a
@@ -3634,6 +3655,7 @@ function syncMultiUI(){
   if(muVsOn&&multiPlaying)muVsStart();else if(!muVsOn)muVsStop(false);
   if(multiPlaying){muVolSeed();muVolStart();}else muVolStop();
   if(typeof mathsFmSyncUI==='function')mathsFmSyncUI();
+  if(typeof MNM!=='undefined'){MNM.syncUI();MNM.sync();}
   renderMulti();
 }
 function archiveSave(){
@@ -6398,6 +6420,7 @@ switchTab('birdbox');
 <script src="js/fx-verb.js"></script>
 <script src="js/tenface.js"></script>
 <script src="js/maths-fm.js"></script>
+<script src="js/maths-noise-mod.js"></script>
 <script src="js/link-core.js"></script>
 <script src="js/link-table.js"></script>
 <script src="js/link-ui.js"></script>

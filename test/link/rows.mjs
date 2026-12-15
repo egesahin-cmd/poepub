@@ -260,12 +260,12 @@ try {
   await mirrors('a removed operator mirrors');
 
   await click(m, 'mathsSettingsBtn');
-  await slide(m, 'multiDurR', 3000); await slide(m, 'multiVolRateR', 6000);
+  await slide(m, 'multiDurR', 3000); await slide(m, 'multiVolRateR', 6000); await slide(m, 'multiNoiseModR', 35);
   await m.drag('#mdrL', -60, 0);
   await click(m, 'mVolCarBtn'); await click(m, 'mAutoBtn');
   const t4 = JSON.parse(await read(m));
   ok('the touch drag moved the level-sweep range', t4['mu.vr'][0] < 65, t4['mu.vr']);
-  await moved('MATHS settings: the master\'s table moved', { 'mu.set.open': 1, 'mu.dur': await m.ev(`expS(3000, 0.10, 30)`), 'mu.vrate': await m.ev(`expS(sliderFlip(6000, 10000), 0.05, 60)`), 'mu.vco': 1, 'mu.auto': 0 });
+  await moved('MATHS settings: the master\'s table moved', { 'mu.set.open': 1, 'mu.dur': await m.ev(`expS(3000, 0.10, 30)`), 'mu.vrate': await m.ev(`expS(sliderFlip(6000, 10000), 0.05, 60)`), 'mu.nm': 35, 'mu.vco': 1, 'mu.auto': 0 });
   await mirrors('MATHS settings mirror');
   await click(m, 'mathsSettingsBtn');
   await slide(m, 'multiFmDepthR', 80); await click(m, 'muFiltBtn'); await m.drag('#mfrL', 70, 0);
