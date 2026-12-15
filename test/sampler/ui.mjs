@@ -6,7 +6,8 @@
 import { rig } from '../link/rig.mjs';
 import { run, sleep, HELPERS } from './helpers.mjs';
 
-const { startServer, openBrowser, page, ok, until, finish } = rig({ port: 3084, debugPort: 9398 });
+/* MIC is tested against Chrome's pretend microphone, with its permission question answered yes. */
+const { startServer, openBrowser, page, ok, until, finish } = rig({ port: 3084, debugPort: 9398, chromeArgs: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
 /* For a check whose result is a plain yes/no: only a real `true` passes (a page error comes back as an object). */
 const yes = (label, v) => ok(label, v === true, v);
 /* For a check on one value: it must be exactly `want`. */
@@ -271,9 +272,39 @@ try {
   await p.ev(`SMPGET.open(5, 'inside'); 1`); await p.tap('.smp-rec'); await sleep(300); await p.tap('.smp-getkey');
   yes('STOP on the strip ends it too, with the take for the pad that was asked', await p.ev(`SMP.rec.active === false && !!document.querySelector('.smp-take') && SMPGET.target === 5 && SMPGET.takeBuffer.duration > 0.05`));
   await p.ev(`SMPGET.close(); SMP.rec.start('sampler'); 1`); await sleep(300); const wasHidden = await p.away(800); await sleep(400);
+  await p.ev(HELPERS);                                   /* the rig's away() keeps its window in `__w`, the name of our wait helper */
   yes('leaving the page ends the recording as a take', wasHidden === true && await p.ev(`SMP.rec.active === false && !!document.querySelector('.smp-take') && SMPGET.takeBuffer.duration > 0.1`));
   yes('and no red dot is left on the tab', await p.ev(`document.querySelector('.tab[data-tab="sampler"]').textContent === 'SAMPLER'`));
   await run(p, `SMPGET.close(); await SMP.clearPad(4); return true;`);
+
+  /* ── MIC ── */
+  const mc = await run(p, `SMPGET.open(6, 'mic'); await SMPGET.mic.start(); var tr = SMPGET.mic.stream.getAudioTracks()[0], set = tr.getSettings();
+    var mid = { sheet: SMPGET.target, key: SMP.rec.key, bar: !!document.querySelector('.smp-mic-level i'), rec: document.querySelector('.smp-mic-rec').textContent };
+    await new Promise(function(f){ setTimeout(f, 500); }); await SMPGET.mic.stop();
+    return { ch: SMPGET.takeBuffer.numberOfChannels, dur: SMPGET.takeBuffer.duration, ended: tr.readyState, ec: set.echoCancellation, ns: set.noiseSuppression, agc: set.autoGainControl, ac: AC.state, take: !!document.querySelector('.smp-take'),
+      mid: mid, src: SMPGET.takeMeta.src, name: SMPGET.takeMeta.name, gone: SMPGET.mic.stream, target: SMPGET.target, rec: document.querySelector('.smp-mic-rec').textContent, tab: document.querySelector('.tab[data-tab="sampler"]').textContent };`);
+  ok('MIC records mono into a take with processing off', mc.ch === 1 && Math.abs(mc.dur - 0.5) < 0.2 && mc.take && mc.ec === false && mc.ns === false && mc.agc === false, mc);
+  ok('the microphone is released the moment it stops and the context runs', mc.ended === 'ended' && mc.ac === 'running' && mc.gone === null, mc);
+  ok('the sheet stays open while it records, with a level bar, and REC reads STOP', mc.mid.sheet === 6 && mc.mid.key === 'mic' && mc.mid.bar === true && /STOP/.test(mc.mid.rec) && /REC/.test(mc.rec) && mc.target === 6 && mc.tab === 'SAMPLER', mc);
+  ok('the take is marked as a microphone take', mc.src === 'mic' && mc.name === 'mic', mc);
+  await p.ev(`SMPGET.close(); SMPGET.open(6, 'mic'); 1`);
+  await p.tap('.smp-mic-rec'); await sleep(700);
+  const m2 = await p.ev(`(function(){ var s = SMPGET.mic.stream; window.__tr = s && s.getAudioTracks()[0]; return { active: SMP.rec.active, key: SMP.rec.key, live: !!s, secs: SMP.rec.secs }; })()`);
+  await p.tap('.smp-get-srcs button[data-k="file"]');
+  const m3 = await p.ev(`({ still: SMP.rec.key, src: (document.querySelector('.smp-get-srcs button.on') || {}).textContent })`);
+  await p.tap('.smp-mic-rec'); await sleep(150);
+  ok('the REC key starts it and stops it; other sources wait while it records', m2.active === true && m2.key === 'mic' && m2.live === true && m2.secs > 0.2 && m3.still === 'mic' && m3.src === 'MIC' &&
+    await p.ev(`SMP.rec.active === false && !!document.querySelector('.smp-take') && SMPGET.takeBuffer.duration > 0.3 && __tr.readyState === 'ended'`), [m2, m3]);
+  await p.ev(`SMPGET.close(); SMPGET.open(6, 'mic'); 1`);
+  await p.tap('.smp-mic-rec'); await sleep(400);
+  await p.ev(`window.__tr = SMPGET.mic.stream.getAudioTracks()[0]; 1`); await p.tap('.smp-get-x'); await sleep(150);
+  yes('closing the sheet while it records lets the microphone go and keeps nothing', await p.ev(`SMP.rec.active === false && __tr.readyState === 'ended' && SMPGET.mic.stream === null && !document.querySelector('.smp-get') && SMPGET.takeBuffer === null`));
+  const no = await run(p, `SMPGET.open(6, 'mic'); var real = navigator.mediaDevices.getUserMedia; navigator.mediaDevices.getUserMedia = function () { return Promise.reject(new DOMException('no', 'NotAllowedError')); };
+    var a = await SMPGET.mic.start(), msg = SMPGET.msg, act = SMP.rec.active; navigator.mediaDevices.getUserMedia = function () { return Promise.reject(new DOMException('none', 'NotFoundError')); };
+    var b = await SMPGET.mic.start(), msg2 = SMPGET.msg; navigator.mediaDevices.getUserMedia = real; SMPGET.close(); return [a, msg, act, b, msg2].join('|');`);
+  same('a refused microphone says so in one plain line; a missing one too', no, 'false|The microphone is blocked for this site|false|false|No microphone was found');
+  const busy = await run(p, `SMPGET.open(6, 'inside'); document.querySelector('.smp-rec').click(); await __w(200); SMPGET.open(6, 'mic'); var a = await SMPGET.mic.start(), k = SMP.rec.key, s = SMPGET.mic.stream; await SMP.rec.stop(); SMPGET.close(); return [a, k, s].join('|');`);
+  same('MIC does not start while something else is being recorded', busy, 'false|sampler|');
 
   /* On a small phone the sheet rises right under the finger that asked for it. That same tap must not press a key in it. */
   await until('small phone: the sheet code is there', s, `typeof SMPGET === 'object' && typeof SMP === 'object'`);

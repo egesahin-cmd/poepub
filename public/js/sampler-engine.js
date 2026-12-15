@@ -539,7 +539,11 @@ var SMP = (function () {
     if (rec !== r || !d || !d.ch || !d.ch.length) return;
     var n = d.ch[0].length, room = r.cap - r.frames, ch = d.ch;
     if (n > room) { ch = ch.map(function (a) { return a.subarray(0, room); }); n = room; }
-    if (n > 0) { r.blocks.push(ch); r.frames += n; }
+    if (n > 0) {
+      r.blocks.push(ch); r.frames += n;
+      for (var i = 0, a = ch[0], m = 0; i < n; i += 4) { var v = a[i] < 0 ? -a[i] : a[i]; if (v > m) m = v; }   /* for a level bar: every fourth sample is plenty */
+      r.level = m;
+    }
     var s = Math.floor(r.frames / r.sr);
     if (s !== r.shown) { r.shown = s; recSay(); }
     if (r.frames >= r.cap) recEnd();
@@ -576,7 +580,7 @@ var SMP = (function () {
     if (rec) return Promise.resolve(false);
     var c = getAC(), tap = o.stream ? null : tapOf(key);
     if (!o.stream && !tap) return Promise.resolve(false);
-    var r = { key: key, n: o.mono ? 1 : 2, sr: c.sampleRate, frames: 0, blocks: [], shown: 0, node: null, sink: null, tap: tap, own: !!o.stream,
+    var r = { key: key, n: o.mono ? 1 : 2, sr: c.sampleRate, frames: 0, blocks: [], shown: 0, level: 0, node: null, sink: null, tap: tap, own: !!o.stream,
               pad: o.pad >= 0 ? o.pad : -1, meta: o.stream ? { src: 'mic', name: 'mic' } : { src: 'inside', name: key, bpm: tfBpm() } };
     r.cap = Math.max(1, Math.round((+o.max > 0 ? +o.max : SMPC.LIM.inside) * r.sr));
     r.result = new Promise(function (f) { r.done = f; });
@@ -629,6 +633,7 @@ var SMP = (function () {
       get active() { return !!rec; },
       get secs() { return rec ? rec.frames / rec.sr : 0; },
       get key() { return rec ? rec.key : null; },
+      get level() { return rec ? rec.level : 0; },               /* peak of the newest block, 0..1 */
       onState: function (cb) { recCbs.push(cb); }
     }
   };

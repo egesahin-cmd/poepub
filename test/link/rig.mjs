@@ -12,7 +12,7 @@ export const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function rig({ port, debugPort }) {
+export function rig({ port, debugPort, chromeArgs = [] }) {
   const BASE = `http://127.0.0.1:${port}`;
   let server = null, browser = null, nextId = 0, pass = 0, fail = 0;
   const waiting = new Map(), thrown = new Map();     // thrown: sessionId -> uncaught exceptions seen in that page
@@ -23,6 +23,7 @@ export function rig({ port, debugPort }) {
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
     // make (hover:none) and (pointer:coarse) match, so the app's phone branch runs
     '--blink-settings=primaryPointerType=2,availablePointerTypes=2,primaryHoverType=1,availableHoverTypes=1',
+    ...chromeArgs,                                   // a suite's own switches, e.g. a pretend microphone
     'about:blank'], { stdio: 'ignore' });
   const guard = setTimeout(() => { console.log('TIMEOUT'); finish(2); }, 170000);
 

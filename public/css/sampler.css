@@ -134,6 +134,11 @@
 .smp-src-inside{display:flex;flex-direction:column;gap:9px}
 #modSampler .smp-key.smp-rec{background:var(--smp-rec);border-color:var(--smp-rec);color:#fff}
 #modSampler .smp-getkey.rec{background:var(--smp-rec);border-color:var(--smp-rec);color:#fff;box-shadow:none}
+/* MIC: REC, the level while it records, the time */
+.smp-mic-level{flex:1;height:10px;border:1px solid #000;background:var(--smp-paper,#f8f4eb);overflow:hidden}
+.smp-mic-level i{display:block;height:100%;width:0;background:var(--smp-rec)}
+.smp-mic-lab{min-width:92px;text-align:right;font-variant-numeric:tabular-nums}
+.smp-get-srcs.busy button:not(.on){opacity:.35}
 /* while a recording runs the tab itself is the read-out, from every tab */
 .tabs>.tab.rec[data-tab="sampler"]{color:#b04a3a;font-weight:700;font-variant-numeric:tabular-nums}
 .smp-take{display:flex;flex-direction:column;gap:9px}

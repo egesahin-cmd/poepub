@@ -1,8 +1,8 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   SAMPLER, getting a sound: the GET sheet, the take, and the sources FILE and
-   INSIDE (the instrument's own sound, recorded while it is played).
+   SAMPLER, getting a sound: the GET sheet, the take, and the sources MIC,
+   INSIDE (the instrument's own sound, recorded while it is played) and FILE.
 
-   Every source (a file, the app's own output, later the mic, a link, Freesound)
+   Every source (the mic, the app's own output, a file, later a link, Freesound)
    ends the same way: it hands over one decoded sound, the TAKE. The take is
    shown on a blue screen with S and E handles; SAVE copies S..E onto the target
    pad. The take stays open after a save and aims at the next empty pad, so one
@@ -23,7 +23,12 @@ var SMPGET = (function () {
     unread: 'Could not read this file. Use MP4, M4A, MP3 or WAV',
     tooLong: 'Longer than 5 minutes. Cut it shorter first',
     norec: 'Recording did not start. Tap the screen and try again',
-    nothing: 'Nothing was recorded'
+    nothing: 'Nothing was recorded',
+    busy: 'Something is being recorded already',
+    micBlocked: 'The microphone is blocked for this site',
+    micNone: 'No microphone was found',
+    micHttps: 'The microphone needs the https address of this site',
+    micFail: 'The microphone could not be opened'
   };
   var sources = [];
   var target = -1, msg = '', el = null;
@@ -65,7 +70,7 @@ var SMPGET = (function () {
     el.srcs = h('div', 'smp-get-srcs');
     sources.forEach(function (s) {
       var b = h('button', '', s.label); b.dataset.k = s.key;
-      b.addEventListener('click', function () { say(''); showSource(s.key); });
+      b.addEventListener('click', function () { if (micOn()) return; say(''); showSource(s.key); });   /* a running MIC take is not left behind unseen */
       el.srcs.appendChild(b);
     });
     el.src = h('div', 'smp-get-src');
@@ -92,6 +97,7 @@ var SMPGET = (function () {
   }
   function close() {
     job++;
+    if (micOn() || mic.asking) { mic.drop = true; mic.asking = false; if (micOn()) SMP.rec.stop(); }   /* closed while recording: nothing is kept */
     dropTake();
     if (el) { el.shade.remove(); el.sheet.remove(); el = null; }
     target = -1; msg = ''; saving = false;
@@ -240,12 +246,83 @@ var SMPGET = (function () {
      a pad (not from this sheet) aims where the strip's GET key would. */
   SMP.rec.onState(function (st) {
     if (st.active || !('take' in st)) return;
+    if (st.was === 'mic') { micRelease(); if (mic.drop) { mic.drop = false; return; } }
     if (typeof SMPUI !== 'undefined') SMPUI.mount();           /* it may have ended before the tab was ever opened */
     var sel = SMP.state.sel, pad = st.pad >= 0 ? st.pad : (!SMP.buffers[sel] ? sel : nextEmpty(sel));
     open(pad, st.was === 'mic' ? 'mic' : 'inside');
     if (!el) return;
     if (st.take) { say(''); take(st.take.buffer, st.take.meta); }
     else say(st.failed ? SAY.norec : SAY.nothing);
+  });
+
+  /* ═══ MIC ═══
+     REC opens the microphone, REC again stops; the sheet stays open and shows the level. The
+     microphone is held only while it records. On an iPhone an open microphone puts the whole
+     phone in a play-and-record mode that makes everything else quieter and duller, so letting go
+     is done in a fixed order, however the recording ended: stop every track, put the audio
+     session back as it was, wake the context. */
+  var mic = { stream: null, session: null, asking: false, drop: false, raf: 0 };
+  function micOn() { return SMP.rec.active && SMP.rec.key === 'mic'; }
+  function micRelease() {
+    var s = mic.stream;
+    mic.stream = null;
+    if (mic.raf) { cancelAnimationFrame(mic.raf); mic.raf = 0; }
+    if (s) s.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+    try { if (navigator.audioSession && mic.session != null) navigator.audioSession.type = mic.session; } catch (e) {}
+    mic.session = null;
+    try { var c = getAC(); if (c.state !== 'running') c.resume(); } catch (e) {}
+  }
+  function micPaint() {
+    var key = el && el.src.querySelector('.smp-mic-rec');
+    if (!key) return;
+    var on = micOn() || mic.asking, bar = el.src.querySelector('.smp-mic-level i'), lab = el.src.querySelector('.smp-mic-lab');
+    key.textContent = on ? String.fromCharCode(0x25A0) + ' STOP' : String.fromCharCode(0x25CF) + ' REC';
+    key.classList.toggle('on', on);
+    el.srcs.classList.toggle('busy', on);
+    if (!on) { bar.style.width = '0'; lab.textContent = 'Mono, 60 s at most'; }
+  }
+  function micMeter() {
+    mic.raf = 0;
+    var bar = el && el.src.querySelector('.smp-mic-level i'), lab = el && el.src.querySelector('.smp-mic-lab');
+    if (!bar || !micOn()) return;
+    var s = Math.floor(SMP.rec.secs);
+    /* a square-root scale: quiet sounds still move the bar */
+    bar.style.width = Math.round(100 * Math.sqrt(Math.min(1, SMP.rec.level))) + '%';
+    lab.textContent = Math.floor(s / 60) + ':' + two(s % 60) + ' of 1:00';
+    mic.raf = requestAnimationFrame(micMeter);
+  }
+  function micStart() {
+    if (target < 0 || mic.asking) return Promise.resolve(false);
+    if (SMP.rec.active) { say(SAY.busy); return Promise.resolve(false); }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { say(SAY.micHttps); return Promise.resolve(false); }
+    var pad = target;
+    say(''); dropTake();
+    mic.asking = true; mic.drop = false; micPaint();
+    try { mic.session = navigator.audioSession ? navigator.audioSession.type : null; } catch (e) { mic.session = null; }
+    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } }).then(function (stream) {
+      mic.stream = stream;
+      if (!mic.asking) { micRelease(); return false; }           /* the sheet was closed while the phone was asking */
+      mic.asking = false;
+      return SMP.rec.start('mic', { mono: true, max: SMPC.LIM.mic, stream: stream, pad: pad }).then(function (ok) {
+        if (!ok && !SMP.rec.active) micRelease();
+        micPaint();
+        if (ok && !mic.raf) mic.raf = requestAnimationFrame(micMeter);
+        return !!ok;
+      });
+    }, function (er) {
+      var was = mic.asking;
+      mic.asking = false; micRelease(); micPaint();
+      if (was) say(er && (er.name === 'NotAllowedError' || er.name === 'SecurityError') ? SAY.micBlocked : er && (er.name === 'NotFoundError' || er.name === 'OverconstrainedError') ? SAY.micNone : SAY.micFail);
+      return false;
+    });
+  }
+  function micStop() { return micOn() ? SMP.rec.stop() : Promise.resolve(null); }
+  addSource('mic', 'MIC', function (host) {
+    var rec = h('button', 'smp-key solid smp-rec smp-mic-rec'), level = add(h('div', 'smp-mic-level'), h('i'));
+    rec.addEventListener('click', function () { if (micOn()) micStop(); else micStart(); });
+    add(host, add(h('div', 'smp-get-row'), rec, level, h('span', 'smp-get-lab smp-mic-lab')));
+    micPaint();
+    if (micOn() && !mic.raf) mic.raf = requestAnimationFrame(micMeter);
   });
 
   addSource('file', 'FILE', function (host) {
@@ -261,6 +338,7 @@ var SMPGET = (function () {
 
   return {
     open: open, close: close, take: take, fromFile: fromFile, addSource: addSource, say: say,
+    mic: { start: micStart, stop: micStop, get stream() { return mic.stream; } },
     sources: sources,
     get target() { return target; },
     get msg() { return msg; },
