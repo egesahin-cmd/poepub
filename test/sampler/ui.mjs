@@ -372,6 +372,16 @@ try {
     __net.yt = null; return o;`);
   ok('a refusal is the server\'s line with its raw reason in small type under it, and FETCH is live again', le.done === false && le.msg === 'YouTube refused this server' && le.raw === 'ERROR: [youtube] x: Sign in to confirm' && le.take === false && le.live === true, le);
   ok('an answer that is not audio, and a FROM that is not a time, each get one plain line', le.bad === 'false|Could not read what the server sent|' && le.from === 'false|FROM is a time, like 1:05', le);
+  /* Found with a real fetch: a cut asked for as 30 s comes back a few hundredths longer (the encoder pads it). */
+  const hair = await run(p, `var n = Math.round(30.02 * 8000), a = new Float32Array(n); for (var i = 0; i < n; i++) a[i] = 0.5 * Math.sin(i * 0.3);
+    __net.yt = function () { return Promise.resolve(new Response(SMPC.wav([a], 8000), { status: 200, headers: { 'content-type': 'audio/mp4' } })); };
+    var i2 = document.querySelector('.smp-link-url'); i2.value = 'https://youtu.be/aqz-KE-bpKQ'; i2.dispatchEvent(new Event('input'));
+    var o = { got: await SMPGET.link.fetch(), sec: SMPGET.takeBuffer ? +SMPGET.takeBuffer.duration.toFixed(2) : null, foot: document.querySelector('.smp-take .smp-sfoot').textContent };
+    document.querySelector('.smp-take-save').click(); for (var k = 0; k < 60 && !SMP.buffers[7] && !/most/.test(SMPGET.msg); k++) await __w(50);
+    o.msg = SMPGET.msg; o.pad = SMP.buffers[7] ? +SMP.buffers[7].duration.toFixed(2) : null; o.meta = SMP.state.pads[7].meta;
+    __net.yt = null; await SMP.clearPad(7); SMPGET.open(7, 'link'); return o;`);
+  ok('a 30 s cut that arrives a hair long opens with 30 s selected and saves in one tap, with where it came from', hair.got === true && hair.sec === 30.02 && /^30\.0 s selected/.test(hair.foot) &&
+    hair.msg === 'Saved to pad 08' && hair.pad === 30 && hair.meta && hair.meta.src === 'link' && hair.meta.url === 'https://youtu.be/aqz-KE-bpKQ', hair);
   ok('two taps are one request; no answer gives a line and a live FETCH key', await run(p, `localStorage.setItem('psm_key', 'test'); var n = 0, real = window.fetch; SMPGET.T.fetchMs = 300;
     window.fetch = function(u){ if (String(u).indexOf('/smp/yt') < 0) return real.apply(this, arguments); n++; return new Promise(function(){}); };
     var a = SMPGET.link.fetch(), b = SMPGET.link.fetch(); await a; await b; window.fetch = real; SMPGET.T.fetchMs = 130000;

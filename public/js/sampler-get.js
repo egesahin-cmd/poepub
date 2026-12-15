@@ -137,6 +137,8 @@ var SMPGET = (function () {
     dropTake();
     var data = buffer.getChannelData(0), tp = SMPC.trimPoints(data, buffer.sampleRate);
     if (!(tp.e - tp.s >= 0.01)) tp = { s: 0, e: buffer.duration };
+    /* a cut asked for as 30 s comes back a few hundredths longer (the encoder pads it): that hair is not the user's to trim */
+    if (tp.e - tp.s > SMPC.LIM.pad && tp.e - tp.s <= SMPC.LIM.pad + 0.25) tp.e = tp.s + SMPC.LIM.pad;
     var screen = h('div', 'smp-screen'), body = h('div', 'smp-body'), foot = h('div', 'smp-sfoot'), left = h('span'), right = h('span');
     var play = h('button', 'smp-key smp-take-play'), zoom = h('button', 'smp-key smp-take-zoom', 'ZOOM');
     var saveKey = h('button', 'smp-key solid smp-take-save'), done = h('button', 'smp-key smp-take-done', 'DONE');
