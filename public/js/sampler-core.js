@@ -27,8 +27,7 @@ var SMPC = (function () {
   function defaults() {
     var s = { v: 1, sel: 0, page: 'wave', src: 'file', pads: [],
               bus: { vol: 80, lo: 0, mid: 0, hi: 0 },
-              ratio: { on: false, q: 12, lo: 1, hi: 32, mix: 100, tilt: 40, spread: 0, oct: 0 },
-              noisify: 0 };
+              ratio: { on: false, q: 12, lo: 1, hi: 32, mix: 100, tilt: 40, spread: 0, oct: 0 } };
     for (var i = 0; i < PADS; i++) s.pads.push(pad());
     return s;
   }
@@ -74,20 +73,19 @@ var SMPC = (function () {
       bus: { vol: num(b.vol, 0, 100, d.bus.vol), lo: num(b.lo, -12, 12, 0), mid: num(b.mid, -12, 12, 0), hi: num(b.hi, -12, 12, 0) },
       ratio: { on: bool(r.on, false), q: num(r.q, 1, 200, d.ratio.q), lo: int(r.lo, 1, 32, d.ratio.lo), hi: int(r.hi, 1, 32, d.ratio.hi),
                mix: num(r.mix, 0, 100, d.ratio.mix), tilt: num(r.tilt, -100, 100, d.ratio.tilt),
-               spread: num(r.spread, -100, 100, d.ratio.spread), oct: int(r.oct, -4, 4, d.ratio.oct) },
-      noisify: num(o.noisify, 0, 100, d.noisify)
+               spread: num(r.spread, -100, 100, d.ratio.spread), oct: int(r.oct, -4, 4, d.ratio.oct) }
     };
   }
   function serialize(s) { return JSON.stringify(s); }
 
   /* ── layout ───────────────────────────────────────────────────────────────
      Under the tab bar the fixed zones are: strip 42, screen + 8, page row 29,
-     mode keys 38, NOISIFY 36 and 14 of pad margins. The pad grid takes what is
-     left: 14 px each side, 6 px between pads. The screen is 150 px when that
-     leaves pads of at least 48 px, otherwise 110. */
-  var Z = { strip: 42, gap: 8, pages: 29, modes: 38, nz: 36, margins: 14, side: 14, between: 6, maxW: 480, minPad: 48 };
+     mode keys 38 and 20 of pad margins (6 above, 14 below). The pad grid takes
+     what is left: 14 px each side, 6 px between pads. The screen is 150 px when
+     that leaves pads of at least 56 px, otherwise 110. */
+  var Z = { strip: 42, gap: 8, pages: 29, modes: 38, margins: 20, side: 14, between: 6, maxW: 480, minPad: 56 };
   function padFor(w, h, tabH, screen) {
-    var fixed = Z.strip + screen + Z.gap + Z.pages + Z.modes + Z.nz + Z.margins;
+    var fixed = Z.strip + screen + Z.gap + Z.pages + Z.modes + Z.margins;
     var gaps = Z.between * 3;
     return Math.floor(Math.min((Math.min(w, Z.maxW) - Z.side * 2 - gaps) / 4, (h - tabH - fixed - gaps) / 4));
   }
@@ -151,13 +149,6 @@ var SMPC = (function () {
     return { freq: freq, ok: ok };
   }
 
-  /* NOISIFY's fader as a quarter turn: the sample's own level (dry) against the depth of NOISE's
-     modulation. dry^2 + depth^2 = 1, so with a modulator of unit RMS the loudness stays level. */
-  function noisify(v) {
-    var th = Math.max(0, Math.min(100, +v || 0)) / 100 * Math.PI / 2;
-    return { dry: Math.cos(th), depth: Math.sin(th) };
-  }
-
   /* ── knobs to units ───────────────────────────────────────────────────────
      Pad settings are stored as knob positions; these are what they mean. */
   function rate(pitch, fine) { return Math.pow(2, (pitch * 100 + fine) / 1200); }
@@ -213,7 +204,7 @@ var SMPC = (function () {
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
-    EQ: EQ, ratioFreqs: ratioFreqs, noisify: noisify,
+    EQ: EQ, ratioFreqs: ratioFreqs,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav
   };
 })();

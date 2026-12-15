@@ -25,17 +25,18 @@ try {
     return { n: pads.length, bad: bad, mpc: r0.left < r15.left && r0.top > r15.top,
       screen: document.querySelector('.smp-screen').offsetHeight, scroll: document.getElementById('modSampler').scrollHeight > document.getElementById('modSampler').clientHeight + 1,
       tabs: [].slice.call(document.querySelectorAll('.tabs>.tab')).map(function(t){ return t.scrollWidth <= t.clientWidth; }),
-      zones: ['.smp-strip','.smp-screen','.smp-pages','.smp-modes','.smp-pads','.smp-nz'].every(function(s){ return !!document.querySelector(s); }) }; })()`);
+      zones: ['.smp-strip','.smp-screen','.smp-pages','.smp-modes','.smp-pads'].every(function(s){ return !!document.querySelector(s); }) && !document.querySelector('.smp-nz'),
+      foot: innerHeight - document.querySelector('.smp-pad[data-i="0"]').getBoundingClientRect().bottom }; })()`);
   ok('16 pads, square, hit-testable, on screen', g.n === 16 && g.bad.length === 0, g);
   ok('pad 01 is bottom-left, 16 top-right', g.mpc === true);
-  ok('screen is 150 px at 390x844, nothing scrolls, all zones exist', g.screen === 150 && g.scroll === false && g.zones === true, g);
+  ok('screen is 150 px at 390x844, nothing scrolls, all zones exist and there is no NOISIFY row', g.screen === 150 && g.scroll === false && g.zones === true && g.foot >= 10, g);
   ok('five tab names fit', g.tabs.length === 5 && g.tabs.every(Boolean), g.tabs);
   await p.load('/'); yes('the switch is remembered', await p.ev(`!!document.querySelector('.tab[data-tab="sampler"]')`));
   const s = await page('/?sampler=on', { width: 375, height: 553 });
   await until('small phone: code arrives', s, `typeof SMPUI === 'object'`);
   await s.ev(`try{dismissLanding()}catch(e){}; switchTab('sampler'); 1`);
-  const sm = await s.ev(`[document.querySelector('.smp-screen').offsetHeight, document.querySelector('.smp-pad').offsetWidth, document.querySelector('.smp-nz').getBoundingClientRect().bottom <= innerHeight]`);
-  ok('375x553: 110 px screen, pads at least 48 px, fader on screen', sm[0] === 110 && sm[1] >= 48 && sm[2] === true, sm);
+  const sm = await s.ev(`[document.querySelector('.smp-screen').offsetHeight, document.querySelector('.smp-pad').offsetWidth, innerHeight - document.querySelector('.smp-pad[data-i="0"]').getBoundingClientRect().bottom]`);
+  ok('375x553: 110 px screen, pads of 60 px or more, the bottom row clear of the edge', sm[0] === 110 && sm[1] >= 60 && sm[1] <= 64 && sm[2] >= 10, sm);
 
   /* ── pads you can touch, and the WAVE screen (p was reloaded above: the tab is shut again) ── */
   await until('the engine is there', p, `typeof SMP === 'object' && typeof SMPUI === 'object'`); await p.ev(HELPERS);
@@ -240,18 +241,6 @@ try {
     SMP.setRatio('on', false); SMP.setRatio('q', 12); SMP.setRatio('lo', 1); SMP.setRatio('spread', 0); SMPUI.select(0); return o; })()`);
   ok('ON switches the bank in; Q runs on a curve like NOISE\'s, FROM stops at TO, SPREAD reads in NOISE\'s unit', rk.on === true && rk.lit === true && rk.q === 59.13 && rk.lo === 32 && rk.hi === 32 && rk.spread === 50 &&
     rk.txt === '59,32,32,100,0.40,0.10,0', rk);
-
-  /* ── the NOISIFY fader ── */
-  const nzw = await p.ev(`document.querySelector('.smp-nz-track').getBoundingClientRect().width`);
-  yes('NOISIFY is live', await p.ev(`!document.querySelector('.smp-nz').classList.contains('smp-soon') && SMP.state.noisify === 0 && document.querySelector('.smp-nz-track').getAttribute('role') === 'slider'`));
-  await p.tap('.smp-nz-track');
-  const nzTap = await p.ev(`SMP.state.noisify`);
-  await p.drag('.smp-nz-track', 81, 0);
-  const nzd = await p.ev(`(function(){ return { v: SMP.state.noisify, fill: document.querySelector('.smp-nz-fill').style.width, thumb: document.querySelector('.smp-nz-thumb').style.left, txt: document.querySelector('.smp-nz-v').textContent, now: document.querySelector('.smp-nz-track').getAttribute('aria-valuenow') }; })()`);
-  const nzWant = Math.round(81 / nzw * 100);
-  ok('a touch on the fader moves nothing; a drag moves it by the distance dragged', nzTap === 0 && nzWant > 20 && nzd.v === nzWant && nzd.fill === nzWant + '%' && nzd.thumb === nzWant + '%' && nzd.txt === String(nzWant) && nzd.now === String(nzWant), [nzd, nzWant, nzw]);
-  await p.drag('.smp-nz-track', -400, 0);
-  yes('and it stops at 0', await p.ev(`SMP.state.noisify === 0 && document.querySelector('.smp-nz-v').textContent === '0' && document.querySelector('.smp-nz-fill').style.width === '0%'`));
 
   ok('edits survive a reload', await run(p, `SMP.set(0, 'pitch', -7); await SMP.savePad(10, __sine(0.2, 200, 8000), { name: 'a' }); await SMP.savePad(11, __sine(0.2, 300, 8000), { name: 'b' });
     await SMPS.delAudio(SMP.state.pads[10].id); await SMPS.delAudio(SMP.state.pads[11].id); SMPUI.select(0); SMPS.flush(); return true;`) &&

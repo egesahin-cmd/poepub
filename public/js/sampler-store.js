@@ -1,7 +1,7 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    SAMPLER, what is kept between visits.
 
-   Settings (every pad's fields, the bus, the ratio filter, NOISIFY) are one
+   Settings (every pad's fields, the bus, the ratio filter) are one
    localStorage key, psm_, written 300 ms after the last edit.
    Audio is in IndexedDB (phonelab-sampler / samples), one record per sample:
    { id, sr, ch, pcm: Int16Array[] }, 16-bit PCM, a quarter of the float size.

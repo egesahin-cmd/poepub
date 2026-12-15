@@ -1997,10 +1997,9 @@ function applyNP(name){
   document.querySelectorAll('#modNoise .preset').forEach(b=>b.classList.toggle('on',b.textContent===name));
   updateNsBackground();
 }
-/* NOISE's graph and its ten band sources, split out of toggleNoise so that SAMPLER's NOISIFY can run
-   NOISE silently as its modulator (sampler-engine.js): it builds the graph, shuts nsRunMute and starts
-   its own set of sources, and never touches nOn, nNodes, the play button or the autogain. toggleNoise
-   tells it at both exits so it can hand over. Everything else here is as it was. */
+/* NOISE's graph and its ten band sources, split out of toggleNoise so that something else can run
+   NOISE silently as a modulator: it builds the graph, shuts nsRunMute and starts its own set of
+   sources, and never touches nOn, nNodes, the play button or the autogain. */
 function nsEnsureGraph(c){
   if(nMGain)return;
   nMGain=c.createGain();
@@ -2008,7 +2007,7 @@ function nsEnsureGraph(c){
     nsTremDepth=c.createGain();nsTremDepth.gain.value=0;       // depth (silent when off)
     nsTremSrc=c.createBufferSource();nsTremSrc.buffer=nsVsEnvBuf();nsTremSrc.loop=true;nsTremSrc.loopStart=0;nsVsLoop(nsTremSrc,1);
     nsTremSrc.connect(nsTremDepth);nsTremDepth.connect(nsTremGain.gain);
-    nsRunMute=c.createGain();                                  // 1, except while NOISIFY runs NOISE silently
+    nsRunMute=c.createGain();                                  // 1, except while NOISE runs silently as a modulator
     nMGain.connect(nsRunMute);nsRunMute.connect(nsTremGain);fxTap('noise',nsTremGain);
     nsTremSrc.start();
     if(nsVsOn)tremEngage(nsTremGain,nsTremDepth,true,true);
@@ -2034,13 +2033,12 @@ function nsMkSources(c){
 function toggleNoise(){
   showNsBirdFlash();
   const c=getAC();
-  if(nOn){nNodes.forEach(n=>{try{n.src.stop();}catch(e){}});nNodes=[];nTransActive=false;if(nTransRAF){cancelAnimationFrame(nTransRAF);nTransRAF=null;}nsVsStop();nOn=false;setPB('n',false);showNsBirdFlash();appAutoRecalc();if(typeof SMP!=='undefined')SMP.noiseChanged();return;}
+  if(nOn){nNodes.forEach(n=>{try{n.src.stop();}catch(e){}});nNodes=[];nTransActive=false;if(nTransRAF){cancelAnimationFrame(nTransRAF);nTransRAF=null;}nsVsStop();nOn=false;setPB('n',false);showNsBirdFlash();appAutoRecalc();return;}
   nsEnsureGraph(c);
   nMGain.gain.setTargetAtTime(v2g(nVol)*nMixPost,c.currentTime,.02);
   nNodes=nsMkSources(c);
   nOn=true;setPB('n',true);showNsBirdFlash();appAutoRecalc();
   if(nsTremGain&&AC)tremEngage(nsTremGain,nsTremDepth,nsVsOn,true);nsVsStart();nsTransResume();
-  if(typeof SMP!=='undefined')SMP.noiseChanged();
 }
 // The roll transition is torn down on stop, and again in restoreState's reset preamble — but nothing ever
 // re-armed it. After a stop->play (or an archive load) the loop was dead, so a "rate of change" change was

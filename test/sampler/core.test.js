@@ -9,7 +9,9 @@ test('defaults: 16 empty pads, WAVE page, warp off', () => {
   assert.equal(s.pads.length, 16);
   assert.deepEqual(s.pads[0], C.pad());
   assert.equal(s.pads[0].id, null); assert.equal(s.pads[0].warp, false); assert.equal(s.pads[0].fit, 'tape');
-  assert.equal(s.pads[0].dec, 100); assert.equal(s.page, 'wave'); assert.equal(s.bus.vol, 80); assert.equal(s.noisify, 0);
+  assert.equal(s.pads[0].dec, 100); assert.equal(s.page, 'wave'); assert.equal(s.bus.vol, 80);
+  assert.equal('noisify' in s, false);            /* NOISIFY belongs to MATHS, not to the sampler */
+  assert.equal('noisify' in C.normalize('{"noisify":40}'), false);
 });
 
 test('normalize: one bad field never costs the rest', () => {
@@ -22,10 +24,11 @@ test('normalize: one bad field never costs the rest', () => {
   assert.deepEqual(C.normalize(C.serialize(C.defaults())), C.defaults());
 });
 
-test('layout: 150 px screen when pads stay at least 48 px, else 110', () => {
+test('layout: 150 px screen when pads stay at least 56 px, else 110', () => {
   assert.deepEqual(C.layout(390, 844, 46), { screen: 150, pad: 86 });
   const small = C.layout(375, 553, 46);
-  assert.equal(small.screen, 110); assert.ok(small.pad >= 48 && small.pad <= 56);
+  assert.deepEqual(small, { screen: 110, pad: 60 });   /* nothing under the pads: the grid has the room */
+  assert.equal(C.layout(375, 667, 46).screen, 150);
   assert.equal(C.layout(480, 1000, 46).pad, 108);
 });
 
@@ -84,11 +87,4 @@ test('ratioFreqs: fund x ratio x 2^oct, spread pins band 1, out of range is capp
   const d = C.ratioFreqs(null, 49, 0, 0); assert.ok(d.ok.every((x) => x === false)); assert.equal(d.freq.length, 32);
   const e = C.ratioFreqs([1, 2, 3], 10, 0, 0); assert.deepEqual(e.ok.slice(0, 4), [false, true, true, false]); assert.equal(e.freq[0], 20);   // 10 Hz is under the floor; a short list leaves the rest muted
   const f = C.ratioFreqs(r, 49, -1, -0.2); assert.equal(f.freq[0], 24.5); assert.ok(f.freq[1] < 49);
-});
-
-test('noisify: a quarter turn from all sample to all noise, at equal power', () => {
-  assert.deepEqual(C.noisify(0), { dry: 1, depth: 0 });
-  assert.ok(C.noisify(100).dry < 1e-12); assert.equal(C.noisify(100).depth, 1);
-  const h = C.noisify(50); assert.ok(Math.abs(h.dry * h.dry + h.depth * h.depth - 1) < 1e-12); assert.ok(Math.abs(h.dry - h.depth) < 1e-12);
-  assert.deepEqual(C.noisify(-20), { dry: 1, depth: 0 }); assert.equal(C.noisify(400).depth, 1);
 });

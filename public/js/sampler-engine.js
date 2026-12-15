@@ -3,9 +3,9 @@
 
    Every hit is a native AudioBufferSourceNode on the app's one AudioContext:
      source -> vg (the voice's own gain) -> the pad's strip (lp -> hp -> pv)
-            -> sum -> nzIn -> NOISIFY -> rfIn -> the ratio filter -> rfOut -> EQ (lo, mid, hi) -> vol -> fxTap('sampler')
+            -> sum -> rfIn -> the ratio filter -> rfOut -> EQ (lo, mid, hi) -> vol -> fxTap('sampler')
    A pad is one voice: a new hit fades the one before it in 5 ms.
-   nzIn and rfIn are where NOISIFY and the ratio filter stand; after fxTap the sampler is an
+   rfIn is where the ratio filter stands; after fxTap the sampler is an
    ordinary FX channel (COMP insert, sends to DRIVE and REVERB, the master bus).
 
    What a voice does comes from the pad's settings at the moment of the hit:
@@ -92,7 +92,7 @@ var SMP = (function () {
   /* ── graph ── */
   function graph() {
     if (nodes) return nodes;
-    var c = getAC(), sum = c.createGain(), nzIn = c.createGain(), rfIn = c.createGain(), vol = c.createGain(), eq = {};
+    var c = getAC(), sum = c.createGain(), rfIn = c.createGain(), vol = c.createGain(), eq = {};
     ['lo', 'mid', 'hi'].forEach(function (k) {
       var d = SMPC.EQ[k], f = c.createBiquadFilter();
       f.type = d.type; f.frequency.value = d.f; if (d.q) f.Q.value = d.q;
@@ -109,25 +109,12 @@ var SMP = (function () {
       rfIn.connect(bp); bp.connect(bg); bg.connect(rf.wet);
       rf.filters.push(bp); rf.gains.push(bg);
     }
-    /* NOISIFY: one gain, set to cos and swung by NOISE's levelled signal times sin (see below).
-       `clip` holds the modulator to +-NZ.clip times its usual RMS, whatever the leveller is doing. */
-    var nz = { stage: c.createGain(), depth: c.createGain(), lvl: c.createGain(), tap: c.createGain(), an: c.createAnalyser(), on: false, shadow: [] };
-    var k0 = SMPC.noisify(state.noisify), down = c.createGain(), clip = c.createWaveShaper(), up = c.createGain();
-    nz.an.fftSize = 2048;
-    nz.stage.gain.value = k0.dry; nz.depth.gain.value = k0.depth; nz.lvl.gain.value = nzLvl;
-    down.gain.value = 1 / NZ.clip; up.gain.value = NZ.clip; clip.curve = new Float32Array([-1, 1]);
-    nz.tap.connect(nz.an); nz.tap.connect(nz.lvl); nz.lvl.connect(down); down.connect(clip); clip.connect(up); up.connect(nz.depth);
-    nz.depth.connect(nz.stage.gain);
-    nzIn.connect(nz.stage);
-    /* the order of the two stages is this one value */
-    var chain = NZ_FIRST ? [nzIn, nz.stage, rfIn, rfOut] : [rfIn, rfOut, nzIn, nz.stage];
-    sum.connect(chain[0]); chain[1].connect(chain[2]); chain[3].connect(eq.lo);
+    sum.connect(rfIn); rfOut.connect(eq.lo);
     eq.lo.connect(eq.mid); eq.mid.connect(eq.hi); eq.hi.connect(vol);
     fxTap('sampler', vol);
-    nodes = { sum: sum, nzIn: nzIn, nz: nz, rfIn: rfIn, rf: rf, rfOut: rfOut, eq: eq, vol: vol, strips: [] };
+    nodes = { sum: sum, rfIn: rfIn, rf: rf, rfOut: rfOut, eq: eq, vol: vol, strips: [] };
     ratioBuild(rfFund != null ? rfFund : typeof nsRfFund === 'number' ? nsRfFund : null);
     ratioApply(true);                                        /* built with its settings, not glided to them */
-    nzSync();                                                /* a saved NOISIFY above 0 takes NOISE up now */
     return nodes;
   }
   /* Is anything of the sampler's passing through the bus right now? */
@@ -218,96 +205,10 @@ var SMP = (function () {
     if (key === 'spread' || key === 'oct') ratioBuild(rfFund); else ratioSchedule();   /* those two move the frequencies */
     save(); changed();
   }
-  /* ── NOISIFY ──
-     One gain stage whose gain is cos(th) + sin(th) * n(t): th is the fader's quarter turn and n is
-     NOISE's own signal, taken after its bands and its ratio filter but before its volume, and
-     levelled to unit RMS. At 0 the sampler is untouched; at 100 it is the sample's shape filled
-     with NOISE; the loudness stays about level in between.
-       nsRfDry + nsRfWet -> tap -> lvl (1 / rms) -> clip -> depth (sin) -> stage.gain (cos)
-     While the fader is above 0 and NOISE is not playing, NOISE's sources run here as a shadow
-     with NOISE's output shut (nsRunMute, index.html): its play button, nOn, its roll and the app's
-     autogain never hear of it. Ten times a second a tick measures the level, lets the shadow follow
-     NOISE's band faders and squares things with whatever NOISE did since. At 0 NOISE is let go. */
-  var NZ_FIRST = true;                         /* NOISIFY, then the ratio filter. false swaps the two. */
-  var NZ = { cap: 100, clip: 4, rise: 0.3, fall: 0.03, grace: 200, tick: 100, quiet: 1e-5 };
-  var nzTimer = 0, nzOff = 0, nzFresh = false, nzMuted = false, nzBuf = null, nzLvl = 8, nzSl = [];
-  function nzApply(hard) {
-    var nz = nodes && nodes.nz;
-    if (!nz) return;
-    var k = SMPC.noisify(state.noisify), glide = !hard && sounding();
-    put(nz.stage.gain, k.dry, glide); put(nz.depth.gain, k.depth, glide);
-  }
-  function nzMute(shut) {
-    if (shut === nzMuted || typeof nsRunMute === 'undefined' || !nsRunMute) return;
-    nzMuted = shut;
-    put(nsRunMute.gain, shut ? 0 : 1, false);
-  }
-  function nzShadowStop() {
-    var nz = nodes.nz;
-    nz.shadow.forEach(function (n) { try { n.src.stop(); } catch (e) {} try { n.gain.disconnect(); } catch (e) {} });
-    nz.shadow = []; nzSl = [];
-  }
-  /* The one place that decides: is NOISE tapped, and does it need running silently? */
-  function nzSync() {
-    var nz = nodes && nodes.nz;
-    if (!nz || typeof nsEnsureGraph !== 'function') return;
-    if (!(state.noisify > 0)) {                /* let go a moment later, so the fade back to dry is not cut short */
-      if (nz.on && !nzOff) nzOff = setTimeout(nzRelease, NZ.grace);
-      return;
-    }
-    if (nzOff) { clearTimeout(nzOff); nzOff = 0; }
-    nsEnsureGraph(AC);
-    if (!nz.on) {
-      nsRfDry.connect(nz.tap); nsRfWet.connect(nz.tap);
-      nz.on = true; nzFresh = true;
-      nzTimer = setInterval(nzTick, NZ.tick);
-      setTimeout(nzTick, 60);                  /* a first reading as soon as the analyser has a full window */
-    }
-    if (nOn) { if (nz.shadow.length) nzShadowStop(); nzMute(false); }
-    else if (!nz.shadow.length) { nzMute(true); nz.shadow = nsMkSources(AC); }
-  }
-  function nzRelease() {
-    nzOff = 0;
-    var nz = nodes && nodes.nz;
-    if (!nz || state.noisify > 0) return;
-    try { nsRfDry.disconnect(nz.tap); } catch (e) {}
-    try { nsRfWet.disconnect(nz.tap); } catch (e) {}
-    nz.on = false;
-    nzShadowStop(); nzMute(false);
-    clearInterval(nzTimer); nzTimer = 0;
-  }
-  function nzTick() {
-    var nz = nodes && nodes.nz;
-    if (!nz || !nz.on) return;
-    nzSync();                                  /* NOISE can be stopped by code that never calls noiseChanged (an archive load) */
-    var i, t = now(), s = 0;
-    for (i = 0; i < nz.shadow.length; i++) {   /* band faders moved while NOISE is stopped */
-      if (nzSl[i] !== nSl[i]) { nzSl[i] = nSl[i]; nz.shadow[i].gain.gain.setTargetAtTime(v2g(nSl[i]), t, 0.05); }
-    }
-    if (!nzBuf) nzBuf = new Float32Array(nz.an.fftSize);
-    nz.an.getFloatTimeDomainData(nzBuf);
-    for (i = 0; i < nzBuf.length; i++) s += nzBuf[i] * nzBuf[i];
-    var rms = Math.sqrt(s / nzBuf.length);
-    if (!(rms > NZ.quiet)) return;             /* NOISE is silent, or the context sleeps: nothing to level, keep what we had */
-    var want = Math.min(NZ.cap, 1 / rms), g = nz.lvl.gain;
-    /* glided while the pads sound (down fast, up slowly), written outright otherwise: lvl only
-       runs while the stage it feeds does */
-    if (nzFresh || !sounding()) { g.cancelScheduledValues(0); g.value = want; nzFresh = false; }
-    else g.setTargetAtTime(want, t, want < nzLvl ? NZ.fall : NZ.rise);
-    nzLvl = want;
-  }
-  function setNoisify(v) {
-    v = +v;
-    if (!isFinite(v)) return;
-    state.noisify = Math.max(0, Math.min(100, Math.round(v)));
-    nzApply(); nzSync();
-    save(); changed();
-  }
   /* The bus has been silent: whatever was left gliding on it is written home before the hit. */
   function settle() {
     applyBus(true);
     if (rfLoose || rfPending) ratioApply(true);
-    nzApply(true);
   }
   /* A pad's strip is made on its first hit and kept. */
   function strip(pad) {
@@ -612,7 +513,6 @@ var SMP = (function () {
     buffers: buffers, ready: ready, missing: missing, unread: unread,
     play: play, release: release, stopAll: stopAll, audition: audition,
     savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus, setRatio: setRatio, ratioBuild: ratioBuild,
-    setNoisify: setNoisify, noiseChanged: nzSync, NZ_FIRST: NZ_FIRST,
     save: save,
     onHeard: function (cb) { heardCbs.push(cb); },
     onChange: function (cb) { changeCbs.push(cb); },
