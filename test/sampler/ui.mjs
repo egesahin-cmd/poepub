@@ -9,6 +9,8 @@ import { run, sleep, HELPERS } from './helpers.mjs';
 const { startServer, openBrowser, page, ok, until, finish } = rig({ port: 3084, debugPort: 9398 });
 /* For a check whose result is a plain yes/no: only a real `true` passes (a page error comes back as an object). */
 const yes = (label, v) => ok(label, v === true, v);
+/* For a check on one value: it must be exactly `want`. */
+const same = (label, got, want) => ok(label, got === want, got);
 
 try {
   await startServer(); await openBrowser();
@@ -98,7 +100,7 @@ try {
   await p.tap('.smp-get-x');
   await p.tap('.smp-getkey');
   yes('the strip GET key aims at the first empty pad when the selected one is filled', await p.ev(`SMP.state.sel === 0 && SMPGET.target === 1`));
-  ok('a filled target reads REPLACE', await run(p, `SMPGET.open(0); await SMPGET.fromFile(__wavFile(__sine(1, 330, 44100), 'a.wav')); return document.querySelector('.smp-take-save').textContent;`), 'REPLACE PAD 01');
+  same('a filled target reads REPLACE', await run(p, `SMPGET.open(0); await SMPGET.fromFile(__wavFile(__sine(1, 330, 44100), 'a.wav')); return document.querySelector('.smp-take-save').textContent;`), 'REPLACE PAD 01');
   yes('over 30 seconds cannot be saved', await run(p, `SMPGET.open(3); await SMPGET.fromFile(__wavFile(__sine(31, 200, 8000), 'long.wav')); document.querySelector('.smp-take-save').click();
     await __w(200); return SMPGET.msg === '30 seconds at most' && SMP.buffers[3] === null && document.querySelector('.smp-get-note').textContent === '30 seconds at most';`));
   yes('a save that cannot be stored says so and keeps the take', await run(p, `var real = SMPS.putAudio; SMPS.putAudio = function(){ return Promise.reject(new Error('q')); };
@@ -248,6 +250,30 @@ try {
   await p.ev(`try{dismissLanding()}catch(e){}; 1`);
   await p.tap('.tab[data-tab="sampler"]');
   yes('pads whose sound has gone from the phone are named once, on the screen', await run(p, `await __w(200); return (document.querySelector('.smp-screen .smp-note') || {}).textContent === 'pads 11, 12 lost their sound' && SMP.buffers[10] === null;`));
+
+  /* ── INSIDE: recording the instrument while it is played ── */
+  await p.ev(`SMPGET.open(4, 'inside'); 1`);
+  const ins = await p.ev(`(function(){ var ks = [].slice.call(document.querySelectorAll('.smp-src-inside [data-k]')); return { keys: ks.map(function (b) { return b.dataset.k + '=' + b.textContent; }).join(), on: ks.filter(function (b) { return b.classList.contains('on'); }).map(function (b) { return b.dataset.k; }).join(),
+    rec: !!document.querySelector('.smp-rec'), src: [].slice.call(document.querySelectorAll('.smp-get-srcs button')).map(function (b) { return b.textContent + (b.classList.contains('on') ? '*' : ''); }).join() }; })()`);
+  ok('INSIDE offers eight things to record, what you hear first', ins.keys === 'all=ALL,voice=VOICE,multi=MATHS,birdbox=BIRDBOX,noise=NOISE,riser=TONE GEN,tenface=TRACKER,sampler=SAMPLER' && ins.on === 'all' && ins.rec === true && /INSIDE\*/.test(ins.src), ins);
+  await p.tap('.smp-src-inside [data-k="sampler"]'); await p.tap('.smp-rec');
+  yes('REC closes the sheet; the pads stay playable', await p.ev(`SMPGET.target === -1 && SMP.rec.active === true`));
+  yes('on the SAMPLER tab GET reads STOP while it records', await p.ev(`document.querySelector('.smp-getkey').textContent === 'STOP' && SMP.rec.key === 'sampler'`));
+  await p.ev(`switchTab('voice'); 1`); await sleep(1200);
+  ok('the SAMPLER tab shows a dot and the running time from another tab', /^● 0:0[1-2]$/.test(await p.ev(`document.querySelector('.tab[data-tab="sampler"]').textContent`)), await p.ev(`document.querySelector('.tab[data-tab="sampler"]').textContent`));
+  yes('and is marked as recording', await p.ev(`document.querySelector('.tab[data-tab="sampler"]').classList.contains('rec')`));
+  await p.tap('.tab[data-tab="sampler"]');
+  yes('tapping it stops, opens SAMPLER and shows the take for the pad that was asked', await p.ev(`SMP.rec.active === false && document.getElementById('modSampler').classList.contains('active') && !!document.querySelector('.smp-take') && SMPGET.target === 4`));
+  same('the tab and the GET key read as before', await p.ev(`(function(){ var t = document.querySelector('.tab[data-tab="sampler"]'); return t.textContent + ',' + t.classList.contains('rec') + ',' + document.querySelector('.smp-getkey').textContent; })()`), 'SAMPLER,false,GET');
+  same('the take is the sampler bus, about as long as it ran, and saves like any other', await run(p, `var d = SMPGET.takeBuffer.duration, ch = SMPGET.takeBuffer.numberOfChannels; document.querySelector('.smp-take-save').click(); await __w(300);
+    return [d > 1 && d < 2.2, ch, !!SMP.buffers[4], SMP.state.pads[4].meta.src, SMP.state.pads[4].name].join();`), 'true,2,true,inside,sampler');
+  await p.ev(`SMPGET.close(); 1`);
+  await p.ev(`SMPGET.open(5, 'inside'); 1`); await p.tap('.smp-rec'); await sleep(300); await p.tap('.smp-getkey');
+  yes('STOP on the strip ends it too, with the take for the pad that was asked', await p.ev(`SMP.rec.active === false && !!document.querySelector('.smp-take') && SMPGET.target === 5 && SMPGET.takeBuffer.duration > 0.05`));
+  await p.ev(`SMPGET.close(); SMP.rec.start('sampler'); 1`); await sleep(300); const wasHidden = await p.away(800); await sleep(400);
+  yes('leaving the page ends the recording as a take', wasHidden === true && await p.ev(`SMP.rec.active === false && !!document.querySelector('.smp-take') && SMPGET.takeBuffer.duration > 0.1`));
+  yes('and no red dot is left on the tab', await p.ev(`document.querySelector('.tab[data-tab="sampler"]').textContent === 'SAMPLER'`));
+  await run(p, `SMPGET.close(); await SMP.clearPad(4); return true;`);
 
   /* On a small phone the sheet rises right under the finger that asked for it. That same tap must not press a key in it. */
   await until('small phone: the sheet code is there', s, `typeof SMPGET === 'object' && typeof SMP === 'object'`);

@@ -1,7 +1,8 @@
 /* ═══════════════════════════════════════════════════════════════════════════
-   SAMPLER, getting a sound: the GET sheet, the take, and the FILE source.
+   SAMPLER, getting a sound: the GET sheet, the take, and the sources FILE and
+   INSIDE (the instrument's own sound, recorded while it is played).
 
-   Every source (a file, later the mic, the app's own output, a link, Freesound)
+   Every source (a file, the app's own output, later the mic, a link, Freesound)
    ends the same way: it hands over one decoded sound, the TAKE. The take is
    shown on a blue screen with S and E handles; SAVE copies S..E onto the target
    pad. The take stays open after a save and aims at the next empty pad, so one
@@ -20,7 +21,9 @@ var SMPGET = (function () {
     store: 'Not saved: this phone would not store it',
     empty: 'This file has no sound in it',
     unread: 'Could not read this file. Use MP4, M4A, MP3 or WAV',
-    tooLong: 'Longer than 5 minutes. Cut it shorter first'
+    tooLong: 'Longer than 5 minutes. Cut it shorter first',
+    norec: 'Recording did not start. Tap the screen and try again',
+    nothing: 'Nothing was recorded'
   };
   var sources = [];
   var target = -1, msg = '', el = null;
@@ -212,6 +215,39 @@ var SMPGET = (function () {
       }, function () { return refuse(SAY.unread); });
     });
   }
+  /* ═══ INSIDE ═══
+     Pick what to record, press REC: the sheet closes and the recording runs in the engine while
+     the instrument is played, on any tab. When it ends, however it ends, the sheet comes back for
+     the same pad with the take in it (the listener below). */
+  var INSIDE = { all: 'ALL', voice: 'VOICE', multi: 'MATHS', birdbox: 'BIRDBOX', noise: 'NOISE', riser: 'TONE GEN', tenface: 'TRACKER', sampler: 'SAMPLER' };
+  var inKey = 'all';
+  addSource('inside', 'INSIDE', function (host) {
+    var keys = h('div', 'smp-in-keys'), rec = h('button', 'smp-key solid smp-rec', String.fromCharCode(0x25CF) + ' REC');
+    SMP.rec.KEYS.forEach(function (k) {
+      var b = h('button', 'smp-key' + (k === inKey ? ' on' : ''), INSIDE[k]); b.dataset.k = k;
+      b.addEventListener('click', function () { inKey = k; [].forEach.call(keys.children, function (x) { x.classList.toggle('on', x === b); }); });
+      keys.appendChild(b);
+    });
+    rec.addEventListener('click', function () {
+      if (target < 0 || SMP.rec.active) return;
+      var pad = target;
+      close();                                                 /* the pads, and every other tab, stay playable */
+      SMP.rec.start(inKey, { pad: pad });
+    });
+    add(host, add(h('div', 'smp-src-inside'), keys, add(h('div', 'smp-get-row'), rec, h('span', 'smp-get-lab', 'Records while you play, on any tab. 60 s at most'))));
+  });
+  /* A recording has ended: show what it caught, for the pad it was asked for. One started without
+     a pad (not from this sheet) aims where the strip's GET key would. */
+  SMP.rec.onState(function (st) {
+    if (st.active || !('take' in st)) return;
+    if (typeof SMPUI !== 'undefined') SMPUI.mount();           /* it may have ended before the tab was ever opened */
+    var sel = SMP.state.sel, pad = st.pad >= 0 ? st.pad : (!SMP.buffers[sel] ? sel : nextEmpty(sel));
+    open(pad, st.was === 'mic' ? 'mic' : 'inside');
+    if (!el) return;
+    if (st.take) { say(''); take(st.take.buffer, st.take.meta); }
+    else say(st.failed ? SAY.norec : SAY.nothing);
+  });
+
   addSource('file', 'FILE', function (host) {
     var input = h('input'), pick = h('label', 'smp-key smp-get-pick', 'CHOOSE A FILE');
     input.type = 'file'; input.accept = 'audio/*,video/mp4,.m4a,.mp4,.wav,.mp3';

@@ -507,6 +507,110 @@ var SMP = (function () {
     return function () { if (aud === a) stopAudition(); };
   }
 
+  /* ── the recorder ──
+     Records one thing at a time into memory: a module's output, everything you hear, or (from
+     Task 13) the microphone. It belongs to the engine, not to the GET sheet, because the thing
+     recorded is usually played by hand on another tab while it runs.
+
+       tap -> smp-rec worklet (posts blocks to the page) -> a silent gain -> destination
+
+     The silent gain is only there so the worklet is pulled. However a recording ends (stop(),
+     the limit, the page hidden, the phone taking the audio away) it ends in ONE place, recEnd,
+     which builds the take from what has arrived and tells the listeners. Ending is immediate: it
+     does not wait for the worklet, so at most its last 11 ms are not in the take. */
+  var REC_KEYS = ['all', 'voice', 'multi', 'birdbox', 'noise', 'riser', 'tenface', 'sampler'];
+  var REC_WAIT = 3000;
+  var rec = null, recMod = null, recCbs = [], recWatch = false;
+  function tapOf(key) {
+    if (REC_KEYS.indexOf(key) < 0) return null;
+    getAC();
+    if (key === 'all') return appLimiter;                    /* what you hear */
+    if (key === 'riser') return rsGateNode();                /* TONE GEN has no FX channel */
+    if (key === 'sampler') graph();
+    return FX.ports(key).tap;                                /* after the module's inserts, before its sends */
+  }
+  function tfBpm() { return typeof TF !== 'undefined' && TF.playing ? TF.state.bpm : null; }
+  function recSay(extra) {
+    var st = { active: !!rec, key: rec ? rec.key : null, secs: rec ? rec.frames / rec.sr : 0 };
+    if (extra) for (var k in extra) st[k] = extra[k];
+    fire(recCbs, st);
+  }
+  function recBlock(r, d) {
+    if (rec !== r || !d || !d.ch || !d.ch.length) return;
+    var n = d.ch[0].length, room = r.cap - r.frames, ch = d.ch;
+    if (n > room) { ch = ch.map(function (a) { return a.subarray(0, room); }); n = room; }
+    if (n > 0) { r.blocks.push(ch); r.frames += n; }
+    var s = Math.floor(r.frames / r.sr);
+    if (s !== r.shown) { r.shown = s; recSay(); }
+    if (r.frames >= r.cap) recEnd();
+  }
+  function recEnd(failed) {
+    var r = rec, out = null;
+    if (!r) return null;
+    rec = null;
+    if (r.node) {
+      try { r.node.port.postMessage('stop'); } catch (e) {}
+      r.node.port.onmessage = null;
+      try { if (r.own) r.tap.disconnect(); else r.tap.disconnect(r.node); } catch (e) {}
+      try { r.node.disconnect(); r.sink.disconnect(); } catch (e) {}
+    }
+    if (r.frames > 0) {
+      if ('bpm' in r.meta && r.meta.bpm == null) r.meta.bpm = tfBpm();
+      var buf = new AudioBuffer({ length: r.frames, numberOfChannels: r.n, sampleRate: r.sr });
+      for (var c = 0; c < r.n; c++) {
+        var d = buf.getChannelData(c), at = 0;
+        for (var i = 0; i < r.blocks.length; i++) { d.set(r.blocks[i][c], at); at += r.blocks[i][c].length; }
+      }
+      out = { buffer: buf, meta: r.meta };
+    }
+    r.blocks = null;
+    r.done(out);
+    recSay({ take: out, was: r.key, pad: r.pad, failed: !!failed });
+    return out;
+  }
+  /* key: one of REC_KEYS, or 'mic' with o.stream. o: { mono, max (seconds), stream, pad }.
+     Resolves true once it really records, false if it could not start. `active` is true from the
+     call on, so a key that starts it can say so at once. */
+  function recStart(key, o) {
+    o = o || {};
+    if (rec) return Promise.resolve(false);
+    var c = getAC(), tap = o.stream ? null : tapOf(key);
+    if (!o.stream && !tap) return Promise.resolve(false);
+    var r = { key: key, n: o.mono ? 1 : 2, sr: c.sampleRate, frames: 0, blocks: [], shown: 0, node: null, sink: null, tap: tap, own: !!o.stream,
+              pad: o.pad >= 0 ? o.pad : -1, meta: o.stream ? { src: 'mic', name: 'mic' } : { src: 'inside', name: key, bpm: tfBpm() } };
+    r.cap = Math.max(1, Math.round((+o.max > 0 ? +o.max : SMPC.LIM.inside) * r.sr));
+    r.result = new Promise(function (f) { r.done = f; });
+    rec = r;
+    if (!recWatch) {
+      recWatch = true;
+      document.addEventListener('visibilitychange', function () { if (document.hidden) recEnd(); });
+      c.addEventListener('statechange', function () { if (rec && rec.node && c.state !== 'running') recEnd(); });
+    }
+    recSay();
+    var mod, wake;
+    try { mod = recMod || (recMod = c.audioWorklet.addModule('worklets/rec.js')); wake = c.state === 'running' ? null : c.resume(); }
+    catch (e) { mod = Promise.reject(e); }
+    /* Audio that never starts (no touch has reached the page, or the phone refuses) must not leave
+       it armed for ever: after three seconds it gives up. */
+    var late = new Promise(function (f) { setTimeout(function () { if (rec === r && !r.node) recEnd(true); f(false); }, REC_WAIT); });
+    return Promise.race([late, Promise.all([mod, wake]).then(function () {
+      if (rec !== r) return false;                             /* stopped before it began */
+      if (c.state !== 'running') { recEnd(true); return false; }
+      if (o.stream) r.tap = c.createMediaStreamSource(o.stream);
+      r.node = new AudioWorkletNode(c, 'smp-rec', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+        channelCount: r.n, channelCountMode: 'explicit', channelInterpretation: 'speakers', processorOptions: { channels: r.n } });
+      r.sink = c.createGain(); r.sink.gain.value = 0;
+      r.node.port.onmessage = function (e) { recBlock(r, e.data); };
+      r.tap.connect(r.node); r.node.connect(r.sink); r.sink.connect(c.destination);
+      return true;
+    }).catch(function () {
+      recMod = null;                                           /* a failed load is tried again next time */
+      if (rec === r) recEnd(true);
+      return false;
+    })]);
+  }
+  function recStop() { var r = rec; if (!r) return Promise.resolve(null); recEnd(); return r.result; }
+
   api = {
     get state() { return state; },
     get _nodes() { return nodes; },
@@ -519,7 +623,14 @@ var SMP = (function () {
     mem: function () { return mem(); },
     _rev: function (pad) { return revs[pad] || null; },
     _voices: function (pad) { var t = now(); return voices[pad].filter(function (v) { return !v.dead && v.until > t; }).length; },
-    _onPlay: null
+    _onPlay: null,
+    rec: {
+      start: recStart, stop: recStop, KEYS: REC_KEYS, _tapOf: tapOf,
+      get active() { return !!rec; },
+      get secs() { return rec ? rec.frames / rec.sr : 0; },
+      get key() { return rec ? rec.key : null; },
+      onState: function (cb) { recCbs.push(cb); }
+    }
   };
   return api;
 })();

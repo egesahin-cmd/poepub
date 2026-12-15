@@ -206,6 +206,37 @@ try {
   const rfBoot = await p.ev(`(function(){ var r = SMP.state.ratio, rf = SMP._nodes.rf; return { saved: [r.on, r.q, r.lo, r.hi, r.mix, r.tilt, r.spread, r.oct].join(), q: rf.filters[4].Q.value, dry: rf.dry.gain.value, wet: rf.wet.gain.value,
     f: Math.abs(rf.filters[0].frequency.value - multiFundamental * HARMONIC_LISTS[multiHarmonicIdx].ratios[0] * 2) }; })()`);
   ok('the ratio filter comes back as it was left, and its bank is built with those settings, not glided to them', rfBoot.saved === 'false,40,3,20,60,-30,25,1' && rfBoot.q === 40 && rfBoot.dry === 1 && rfBoot.wet === 0 && rfBoot.f < 0.01, rfBoot);
+  /* ── the recorder, and INSIDE ── */
+  const pkOf = `function pkOf(b){ var m = 0; for (var c = 0; c < b.numberOfChannels; c++) { var d = b.getChannelData(c); for (var i = 0; i < d.length; i++) m = Math.max(m, Math.abs(d[i])); } return m; }`;
+  yes('before anything is recorded the recorder is idle', await p.ev(`SMP.rec.active === false && SMP.rec.secs === 0 && SMP.rec.key === null`));
+  const rc = await run(p, `${pkOf} var seen = []; SMP.rec.onState(function (st) { seen.push(st.active); });
+    SMP.play(0); await SMP.rec.start('sampler'); await __w(500);
+    var mid = SMP.rec.active, key = SMP.rec.key, secs = SMP.rec.secs, r = await SMP.rec.stop();
+    return { mid: mid, key: key, secs: secs, dur: r.buffer.duration, ch: r.buffer.numberOfChannels, sr: r.buffer.sampleRate === AC.sampleRate, pk: pkOf(r.buffer), after: SMP.rec.active, src: r.meta.src, name: r.meta.name, bpm: r.meta.bpm,
+      first: seen[0], last: seen[seen.length - 1], idle: SMP.rec.secs === 0 && SMP.rec.key === null };`);
+  ok('INSIDE records the sampler bus in stereo', rc.mid === true && rc.after === false && rc.ch === 2 && Math.abs(rc.dur - 0.5) < 0.15 && rc.pk > 0.02 && rc.src === 'inside', rc);
+  ok('while it runs it says what it records and for how long; listeners hear it start and end', rc.key === 'sampler' && rc.secs > 0.3 && rc.secs < 0.65 && rc.first === true && rc.last === false && rc.idle === true, rc);
+  ok('the take is at the context rate, named after what was recorded, with no tempo when TRACKER is stopped', rc.sr === true && rc.name === 'sampler' && rc.bpm === null, rc);
+  ok('taps: modules after their inserts, TONE GEN at its gate, ALL at the limiter', await p.ev(`SMP.rec._tapOf('voice') === FX.ports('voice').tap && SMP.rec._tapOf('multi') === FX.ports('multi').tap && SMP.rec._tapOf('birdbox') === FX.ports('birdbox').tap && SMP.rec._tapOf('noise') === FX.ports('noise').tap &&
+    SMP.rec._tapOf('tenface') === FX.ports('tenface').tap && SMP.rec._tapOf('sampler') === FX.ports('sampler').tap && SMP.rec._tapOf('riser') === rsGateNode() && SMP.rec._tapOf('all') === appLimiter && SMP.rec._tapOf('nothing') === null`));
+  const lm = await run(p, `SMPGET.close(); await SMP.rec.start('sampler', { max: 0.3 }); await __w(700); return { active: SMP.rec.active, take: SMPGET.takeBuffer ? SMPGET.takeBuffer.duration : null, src: SMPGET.takeMeta && SMPGET.takeMeta.src, sheet: !!document.querySelector('.smp-take') };`);
+  ok('it stops by itself at the limit, exactly there, and what it caught is waiting as a take', lm.active === false && Math.abs(lm.take - 0.3) < 0.005 && lm.src === 'inside' && lm.sheet === true, lm);
+  const sl = await run(p, `${pkOf} await SMP.rec.start('riser'); await __w(400); var r = await SMP.rec.stop(); return { dur: r.buffer.duration, pk: pkOf(r.buffer) };`);
+  ok('silence is recorded as silence, at its real length', Math.abs(sl.dur - 0.4) < 0.15 && sl.pk === 0, sl);
+  const mo = await run(p, `SMP.play(0); await SMP.rec.start('sampler', { mono: true }); await __w(200); var r = await SMP.rec.stop(); return r.buffer.numberOfChannels;`);
+  ok('mono when asked', mo === 1, mo);
+  const tw = await run(p, `var a = SMP.rec.start('sampler'), b = await SMP.rec.start('voice'); await a; var key = SMP.rec.key; await __w(100); var r = await SMP.rec.stop(), none = await SMP.rec.stop();
+    var c = SMP.rec.start('sampler'), early = await SMP.rec.stop(), started = await c; return { second: b, key: key, got: r.buffer.duration > 0.05, none: none, early: early === null || early.buffer.duration < 0.2, started: started, active: SMP.rec.active };`);
+  ok('one recording at a time; stopping twice, or before it has begun, is harmless', tw.second === false && tw.key === 'sampler' && tw.got === true && tw.none === null && tw.early === true && tw.active === false, tw);
+  const sp = await run(p, `await SMP.rec.start('sampler'); await __w(150); await AC.suspend(); await __w(150); var a = SMP.rec.active, t = SMPGET.takeBuffer ? SMPGET.takeBuffer.duration : null; await AC.resume(); await __w(300); return { active: a, take: t };`);
+  ok('when the phone takes the audio away the recording ends as a take with what it caught', sp.active === false && sp.take > 0.05 && sp.take < 0.4, sp);
+  /* Audio that will not start (no touch has reached the page yet, or the phone refuses): no red dot left waiting for ever. */
+  const stuck = await run(p, `SMPGET.close(); await AC.suspend(); var real = AC.resume; AC.resume = function () { return new Promise(function () {}); };
+    var began = SMP.rec.start('sampler'), armed = SMP.rec.active; await __w(3600); var o = { armed: armed, active: SMP.rec.active, began: await began, msg: SMPGET.msg, sheet: !!document.querySelector('.smp-get'), take: SMPGET.takeBuffer };
+    AC.resume = real; await AC.resume(); await __w(300); return o;`);
+  ok('a recording that cannot begin gives up after three seconds and says so', stuck.armed === true && stuck.active === false && stuck.began === false && stuck.msg === 'Recording did not start. Tap the screen and try again' && stuck.sheet === true && stuck.take === null, stuck);
+  ok('a take recorded while TRACKER runs remembers its tempo', await run(p, `TF.setBpm(97); TF.play(); await SMP.rec.start('all'); await new Promise(function(f){ setTimeout(f, 200); }); var r = await SMP.rec.stop(); TF.stop(); return r.meta.bpm;`) === 97);
+  await p.ev(`SMPGET.close(); 1`);
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');
   yes('a pad whose audio is gone is emptied and named', await run(p, `await SMP.ready; return SMP.missing.length === 1 && SMP.missing[0] === 0 && SMP.state.pads[0].id === null;`));

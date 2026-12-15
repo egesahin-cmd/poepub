@@ -127,6 +127,15 @@
 .smp-get-note{font-size:10px;color:#333;min-height:13px}
 .smp-get-pick{position:relative;cursor:pointer;height:30px!important}
 .smp-get-pick input{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none}
+/* INSIDE: eight things to record, four to a row, and REC. --smp-rec is the app's own recording red. */
+#modSampler{--smp-rec:#b04a3a}
+.smp-in-keys{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+#modSampler .smp-in-keys .smp-key{height:30px;padding:0;justify-content:center;letter-spacing:.8px}
+.smp-src-inside{display:flex;flex-direction:column;gap:9px}
+#modSampler .smp-key.smp-rec{background:var(--smp-rec);border-color:var(--smp-rec);color:#fff}
+#modSampler .smp-getkey.rec{background:var(--smp-rec);border-color:var(--smp-rec);color:#fff;box-shadow:none}
+/* while a recording runs the tab itself is the read-out, from every tab */
+.tabs>.tab.rec[data-tab="sampler"]{color:#b04a3a;font-weight:700;font-variant-numeric:tabular-nums}
 .smp-take{display:flex;flex-direction:column;gap:9px}
 .smp-get .smp-screen{margin:0;height:112px}
 .smp-get .smp-wave{margin:0 0 4px}

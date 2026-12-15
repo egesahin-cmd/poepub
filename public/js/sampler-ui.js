@@ -229,7 +229,11 @@ var SMPUI = (function () {
     add(root, add(h('div', 'smp-pads'), el.grid));
 
     el.stop.addEventListener('pointerdown', function (ev) { ev.preventDefault(); SMP.stopAll(); });
-    el.get.addEventListener('click', function () { if (typeof SMPGET === 'undefined') return; copyFrom = null; SMPGET.open(getTarget()); render(); });
+    el.get.addEventListener('click', function () {
+      if (SMP.rec.active) { SMP.rec.stop(); return; }           /* it reads STOP then */
+      if (typeof SMPGET === 'undefined') return;
+      copyFrom = null; SMPGET.open(getTarget()); render();
+    });
     el.dots.addEventListener('click', openMenu);
   }
 
@@ -538,13 +542,28 @@ var SMPUI = (function () {
     s.page = name; SMP.save(); render();
   }
 
+  /* ═══ a recording that runs while the instrument is played ═══
+     It is visible from every tab: the SAMPLER tab reads as a red dot and the running time, and a
+     tap on it stops the recording (the tab's own handler then opens SAMPLER, where the take is).
+     On the SAMPLER tab the strip's GET key reads STOP. This is set up when the file loads, not at
+     mount, so it holds even for a recording that began before the tab was first opened. */
+  function recTab() { return document.querySelector('.tab[data-tab="sampler"]'); }
+  function recPaint() {
+    var tab = recTab(), on = SMP.rec.active, s = Math.floor(SMP.rec.secs);
+    var text = on ? String.fromCharCode(0x25CF) + ' ' + Math.floor(s / 60) + ':' + two(s % 60) : 'SAMPLER';
+    if (tab) { if (tab.textContent !== text) tab.textContent = text; tab.classList.toggle('rec', on); }
+    if (mounted) { el.get.textContent = on ? 'STOP' : 'GET'; el.get.classList.toggle('rec', on); }
+  }
+  SMP.rec.onState(recPaint);
+  if (recTab()) recTab().addEventListener('click', function () { if (SMP.rec.active) SMP.rec.stop(); }, true);
+
   function mount() {
     if (mounted) return;
     root = document.getElementById('modSampler');
     if (!root) return;
     mounted = true;
     wake();
-    build(); layout(); render();
+    build(); layout(); render(); recPaint();
     SMP.onChange(render);
     SMP.onHeard(function (i, on) { el.pad[i].classList.toggle('on', on); });
     SMP.ready.then(function () {
