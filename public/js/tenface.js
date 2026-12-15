@@ -142,12 +142,16 @@ var TF = (function () {
      t0 + n*dur) lets BPM/rate edits take effect on the next step without
      rewriting times already handed out. */
   function makeClock(state, t0) {
-    var ln = [], pending = null, cbs = [], sws = [], i;
+    var ln = [], pending = null, cbs = [], sws = [], grids = [], i;
     /* The bar grid is a virtual rate-1, 16-step lane accumulated exactly like the
        real ones, so a bar line is where a rate-1 lane's step 0 actually falls — a
        mid-bar BPM change moves both together and a switch never flams the downbeat. */
     var bar = { idx: 0, g: t0 };
     function barStep(b) { var d = stepDur(state.bpm, 1); if (!(d > 0 && d < Infinity)) return false; b.g += d; b.idx = (b.idx + 1) % ROWS; return true; }
+    /* The grid laid up to `stop`, each of its steps told once, as its length is fixed. */
+    function lay(stop) {
+      while (bar.g < stop) { var g = bar.g; if (!barStep(bar)) break; for (var c = 0; c < grids.length; c++) grids[c](g); }
+    }
     /* the first bar line at or after t that is not yet behind the emitted horizon */
     function nextBar(t) {
       var b = { idx: bar.idx, g: bar.g };
@@ -187,18 +191,21 @@ var TF = (function () {
           for (j = 0; j < LANES; j++) advance(j, out, fromT, at, true);
           state.slot = pending.slot;
           for (j = 0; j < LANES; j++) { ln[j].idx = 0; ln[j].g = at; }
+          lay(at - 1e-9);
           bar.idx = 0; bar.g = at;
           for (j = 0; j < sws.length; j++) sws[j](pending.slot, at);
           pending = null;
         }
         for (j = 0; j < LANES; j++) advance(j, out, fromT, toT, false);
-        while (bar.g < toT) if (!barStep(bar)) break;
+        lay(toT);
         return out.sort(function (a, b) { return a.t - b.t || a.lane - b.lane; });
       },
       requestSlot: function (slotIdx, t) { pending = { slot: slotIdx, req: t }; },
       /* a request still waiting for its bar line, or -1 */
       get pendingSlot() { return pending ? pending.slot : -1; },
       onStep: function (cb) { cbs.push(cb); },
+      /* cb(t): the sixteenth that begins at t has been given its length, with the BPM of this moment */
+      onGrid: function (cb) { grids.push(cb); },
       /* cb(slot, at): a switch was taken; `at` is its bar line, ahead of the audio clock */
       onSwitch: function (cb) { sws.push(cb); }
     };
@@ -399,6 +406,19 @@ var TF = (function () {
     return worker;
   }
 
+  /* ── the tempo as it is heard ──
+     A new BPM is taken up by the next sixteenth (the clock above), not at once. Whatever has to stay
+     with TRACKER through a change of tempo (the SAMPLER's warped pads) must turn at that same moment,
+     or it is tens of milliseconds off for good after a sweep. cb(t, bpm): from audio time t on the
+     tempo is bpm. t is never earlier than what a look-ahead as long as ours has already handed out. */
+  var tempoCbs = [], told = state.bpm;
+  function tell(t) {
+    if (state.bpm === told) return;
+    told = state.bpm;
+    for (var c = 0; c < tempoCbs.length; c++) tempoCbs[c](t, told);
+  }
+  function tellNow() { if (!playing) tell(typeof AC !== 'undefined' && AC ? AC.currentTime + LA : 0); }
+
   /* A new clock = every lane from step 0 at t0. t0 may be in the past (a LINK slave
      catching up with its master): the lanes walk forward from it and only steps from
      the horizon on are scheduled. A switch still waiting is carried over. */
@@ -408,6 +428,7 @@ var TF = (function () {
     t0 = at; clock = makeClock(state, at);
     clock.onStep(function (j, s, t) { if (t >= AC.currentTime) queue.push([j, s, t]); });
     clock.onSwitch(function (s, at) { syncLanes(at); queue.push([-1, s, at]); });
+    clock.onGrid(tell);
     if (p >= 0) clock.requestSlot(p, AC.currentTime);
   }
   /* LINK carries start times in performance.now(); the audio clock is AC time. The output
@@ -498,6 +519,7 @@ var TF = (function () {
     var p = clock.pendingSlot;
     anchorPerf = perfOf(t0);
     playing = false; clock = null; queue.length = 0; switchAt = -1;
+    tellNow();                                       /* a BPM no step had taken up yet */
     worker.postMessage('stop');
     var r = run; run = null;
     r.forEach(function (g) { g.gain.setTargetAtTime(0, AC.currentTime, 0.008); });
@@ -521,21 +543,24 @@ var TF = (function () {
   function h(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
   function lanesNow() { return state.slots[state.slot].lanes; }
 
-  /* ── saving: one key, written 300 ms after the last edit ── */
+  /* ── saving: one key, written 300 ms after the last edit ──
+     Until the tab is opened the only thing a hand can have changed is the tempo (the SAMPLER's strip
+     sets it too), and the rest of what is in memory may be a LINK master's, left by a room this phone
+     was in. So until then the tempo alone is written, into the phone's own patterns. */
   var saveT = null;
-  function save() {
-    clearTimeout(saveT);
-    saveT = setTimeout(function () { saveT = null; try { localStorage.setItem(STORE, serialize(state)); } catch (e) {} }, 300);
+  function write() {
+    var s = state;
+    if (!mounted) { s = stored() || defaults(); s.bpm = state.bpm; }
+    saveT = null;
+    try { localStorage.setItem(STORE, serialize(s)); } catch (e) {}
   }
-  function flush() {
-    if (!saveT) return;
-    clearTimeout(saveT); saveT = null;
-    try { localStorage.setItem(STORE, serialize(state)); } catch (e) {}
-  }
-  function load() {
+  function save() { clearTimeout(saveT); saveT = setTimeout(write, 300); }
+  function flush() { if (saveT) { clearTimeout(saveT); write(); } }
+  function stored() {
     var s = null; try { s = localStorage.getItem(STORE); } catch (e) {}
-    if (s) state = normalize(s);
+    return s ? normalize(s) : null;
   }
+  function load() { state = stored() || state; tellNow(); }
   /* fx-core holds the live send amounts; the slot (lanes) and the state (bus) own them.
      Push on load and when a switch is heard, so a slot's kit brings its sends with it. */
   function pushFx() {
@@ -554,7 +579,7 @@ var TF = (function () {
     render();
   }
 
-  function setBpm(v) { state.bpm = Math.max(40, Math.min(240, Math.round(v))); render(); }
+  function setBpm(v) { state.bpm = Math.max(40, Math.min(240, Math.round(v))); tellNow(); save(); render(); }
   /* Make slot i current everywhere: lane gains, fx-core's sends, an open panel. */
   function applySlot(i) {
     state.slot = i; pendingSlot = -1;
@@ -634,6 +659,7 @@ var TF = (function () {
 
   function mount() {
     if (mounted) return;
+    flush();                                         /* a tempo set a moment ago, before the state is read again below */
     mounted = true;
     var host = document.getElementById('modBurst');
 
@@ -723,9 +749,6 @@ var TF = (function () {
     });
     switched.push(function () { pendingSlot = -1; pushFx(); if (panel) fillPanel(); render(); });
     stopped.push(applySlot);
-    /* the debounce must not lose an edit to a lock or a swipe-away */
-    window.addEventListener('pagehide', flush);
-    document.addEventListener('visibilitychange', function () { if (document.hidden) flush(); });
     render();
   }
 
@@ -887,6 +910,15 @@ var TF = (function () {
     save();                                          /* every edit ends in a repaint */
   }
 
+  /* In a browser the saved state is there from the start, not only once the tab has been opened:
+     its BPM is the app's tempo. */
+  if (typeof document !== 'undefined') {
+    load();
+    /* the debounce must not lose an edit to a lock or a swipe-away */
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) flush(); });
+  }
+
   var api = {
     mount: mount, voice: voice, MOD: MOD,
     /* LINK: a slave's TRACKER runs on the master's patterns and start time */
@@ -898,6 +930,8 @@ var TF = (function () {
     get pendingSlot() { return pendingSlot; },
     pickSlot: function (i) { pickSlot(i); },
     setBpm: function (v) { setBpm(v); },
+    /* the tempo as it is heard: cb(t, bpm), see tell() */
+    onTempo: function (cb) { tempoCbs.push(cb); },
     /* a whole slot, packed, from the master; the current one also brings its gains and sends */
     packSlot: function (i) { return packSlot(state.slots[i]); },
     setSlotData: function (i, v) {

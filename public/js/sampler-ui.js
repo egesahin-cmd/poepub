@@ -11,8 +11,8 @@
 var SMPUI = (function () {
   'use strict';
   var PAGE_NAME = { wave: 'WAVE', pad: 'PAD', time: 'TIME', env: 'ENV', bus: 'BUS', ratio: 'RATIO' };
-  var MODES = [['hold', 'HOLD'], ['loop', 'LOOP'], ['rev', 'REV']];
-  var LIVE_PAGES = ['wave', 'pad', 'env', 'bus', 'ratio'];   /* pages that exist so far; the rest are drawn dim */
+  var MODES = [['hold', 'HOLD'], ['loop', 'LOOP'], ['rev', 'REV'], ['warp', 'WARP']];
+  var DOTS = String.fromCharCode(0x2026);
   var BUS_PAGES = { bus: 'bus', ratio: 'ratio filter' };   /* pages about the whole sampler, not the selected pad: their head line */
   var INK = '#ede7d4';
   var FULL = 'Memory is full. Clear a pad first';
@@ -34,6 +34,10 @@ var SMPUI = (function () {
   /* read-outs: 250 ms / 1.2 s, +7 / -3, 1.2k / 300 */
   function ms(x) { return x < 1000 ? Math.round(x) + ' ms' : (x / 1000).toFixed(1) + ' s'; }
   function signed(v) { return v > 0 ? '+' + v : String(v); }
+  /* a pad's tempo: 92.0 bpm, 8 beats / 92.0 bpm / no tempo / ... while it is being listened to */
+  function bpmText(i) { var p = st().pads[i]; return p.bpm != null ? p.bpm.toFixed(1) : SMP.listening(i) ? DOTS : 'no tempo'; }
+  function beatsText(p) { return p.bpm != null && p.beats ? p.beats + (p.beats === 1 ? ' beat' : ' beats') : ''; }
+  function tempoText(i) { var p = st().pads[i], b = beatsText(p); return bpmText(i) + (p.bpm != null ? ' bpm' : '') + (b ? ', ' + b : ''); }
   function hz(f) { return f >= 1000 ? (f / 1000).toFixed(1) + 'k' : String(Math.round(f)); }
   /* One line over the bottom of the screen, gone again by itself. */
   function note(text, stay) {
@@ -183,10 +187,15 @@ var SMPUI = (function () {
     root.textContent = '';
     /* strip */
     el.stop = add(h('button', 'smp-stop'), h('i')); el.stop.setAttribute('aria-label', 'Stop all');
-    el.bpm = h('span', 'smp-bpm-n');
+    /* the master tempo: TRACKER's own number, set from here as well */
+    var dn = h('button', 'smp-bpm-k smp-bpm-dn', String.fromCharCode(0x2212)), up = h('button', 'smp-bpm-k smp-bpm-up', '+'), bpm = h('span', 'smp-bpm-n');
+    function tempo(v) { TF.setBpm(v); render(); }
+    bpm.id = 'smpMaster'; bpm.onclick = function () { tapNum('smpMaster', 40, 240, tempo, true); };
+    dn.setAttribute('aria-label', 'Slower'); up.setAttribute('aria-label', 'Faster');
+    dn.addEventListener('click', function () { tempo(TF.state.bpm - 1); }); up.addEventListener('click', function () { tempo(TF.state.bpm + 1); });
     el.get = h('button', 'smp-key smp-getkey', 'GET');
     el.dots = h('button', 'smp-dots', String.fromCharCode(183, 183, 183)); el.dots.setAttribute('aria-label', 'More');
-    add(root, add(h('div', 'smp-strip'), el.stop, add(h('div', 'smp-bpm'), el.bpm, h('small', '', 'BPM')), h('span', 'smp-sp'), el.get, el.dots));
+    add(root, add(h('div', 'smp-strip'), el.stop, dn, add(h('div', 'smp-bpm'), bpm, h('small', '', 'BPM')), up, h('span', 'smp-sp'), el.get, el.dots));
     /* screen */
     el.num = h('span', 'smp-num'); el.name = h('span', 'smp-big'); el.tools = h('span', 'smp-tools');
     el.body = h('div', 'smp-body'); el.foot = h('div', 'smp-sfoot');
@@ -196,7 +205,7 @@ var SMPUI = (function () {
     /* page row */
     el.pages = h('div', 'smp-pages');
     SMPC.PAGES.forEach(function (p) {
-      var b = h('button', 'smp-pg' + (LIVE_PAGES.indexOf(p) >= 0 ? '' : ' smp-soon'), PAGE_NAME[p]);
+      var b = h('button', 'smp-pg', PAGE_NAME[p]);
       b.dataset.p = p;
       b.addEventListener('click', function () { page(p); });
       el.pages.appendChild(b);
@@ -206,16 +215,11 @@ var SMPUI = (function () {
     el.modes = h('div', 'smp-modes'); el.mode = {};
     MODES.forEach(function (m) {
       var b = h('button', 'smp-key smp-mode', m[1]);
-      b.dataset.k = m[0]; el.mode[m[0]] = b; el.modes.appendChild(b);
-      b.addEventListener('click', function () {
-        var s = st(), i = s.sel;
-        if (!SMP.buffers[i]) return;
-        var r = SMP.set(i, m[0], !s.pads[i][m[0]]);
-        if (r && r.ok === false) note(FULL);                 /* REV keeps a reversed copy; there was no room for it */
-      });
+      b.dataset.k = m[0]; el.mode[m[0]] = b;
+      if (m[0] === 'warp') el.modes.appendChild(h('span', 'smp-sp'));
+      el.modes.appendChild(b);
+      b.addEventListener('click', function () { flip(m[0]); });
     });
-    var warp = h('button', 'smp-key smp-mode smp-soon', 'WARP'); warp.dataset.k = 'warp';
-    add(el.modes, h('span', 'smp-sp'), warp);
     add(root, el.modes);
     /* pads: rows are built top to bottom, so the top row is 13..16 and the bottom row 01..04 */
     el.grid = h('div', 'smp-grid'); el.pad = []; el.padKey = [];
@@ -235,6 +239,15 @@ var SMPUI = (function () {
       copyFrom = null; SMPGET.open(getTarget()); render();
     });
     el.dots.addEventListener('click', openMenu);
+  }
+
+  /* HOLD, LOOP, REV or WARP of the selected pad. */
+  function flip(k) {
+    var s = st(), i = s.sel, on = !s.pads[i][k], r;
+    if (!SMP.buffers[i]) return;
+    r = SMP.set(i, k, on);
+    if (r && r.ok === false) note(FULL);                     /* REV keeps a reversed copy; there was no room for it */
+    else if (k === 'warp' && on && s.pads[i].bpm == null && !SMP.listening(i)) note('No tempo found. Type one on the TIME page');
   }
 
   /* Pads answer the moment they are touched, several at once. A filled pad plays and becomes the
@@ -300,10 +313,10 @@ var SMPUI = (function () {
      middle of a drag would pull the control out from under the finger. */
   var PAGES = {
     wave: function (pad, p, buf) {
-      var zoom = h('button', 'smp-skey smp-zoom', 'ZOOM'), left = h('span'), right = h('span');
+      var zoom = h('button', 'smp-skey smp-zoom', 'ZOOM'), left = h('span'), len = h('span'), right = h('span');
       el.tools.appendChild(zoom);
-      add(el.foot, left, right);
-      function foot(s, e) { left.textContent = secs(e - s); right.textContent = clock(s) + ' to ' + clock(e); }
+      add(el.foot, left, len, right);
+      function foot(s, e) { left.textContent = tempoText(pad); len.textContent = secs(e - s); right.textContent = clock(s) + ' to ' + clock(e); }
       var hits = SMP.onsets[pad], w = wave(el.body, { buffer: buf, s: p.s, e: p.e, onsets: hits, oninput: foot, onchange: function (which, t) { SMP.set(pad, which, t); } });
       zoom.addEventListener('click', function () { w.zoom(!w.zoomed); zoom.classList.toggle('on', w.zoomed); });
       foot(p.s, p.e);
@@ -319,6 +332,43 @@ var SMPUI = (function () {
       { key: 'tone', name: 'TONE', min: -100, max: 100, bip: true,
         fmt: function (v) { return v === 0 ? 'flat' : v < 0 ? 'lp ' + hz(SMPC.tone(v).lp) : 'hp ' + hz(SMPC.tone(v).hp); } }
     ]),
+    /* How the pad keeps time: WARP and its tempo above, FIT and SPEED below. */
+    time: function (pad, p) {
+      var warp = h('button', 'smp-skey smp-time-warp', 'WARP'), num = h('span', 'smp-time-bpm'), unit = h('small', '', 'BPM'), beats = h('span', 'smp-cap smp-time-beats');
+      var half = h('button', 'smp-skey smp-time-half', String.fromCharCode(247) + '2'), dbl = h('button', 'smp-skey smp-time-dbl', String.fromCharCode(215) + '2');
+      var seg = h('span', 'smp-seg'), speed = h('div', 'smp-time-speed'), why = h('span', 'smp-time-why'), fits = [['tape', 'TAPE'], ['beats', 'BEATS']].map(function (f) {
+        var b = h('button', 'smp-skey smp-fit', f[1]);
+        b.dataset.k = f[0]; seg.appendChild(b);
+        b.addEventListener('click', function () { SMP.set(pad, 'fit', f[0]); });
+        return b;
+      });
+      num.id = 'smpPadBpm';
+      /* opened and left as it was: the tempo heard is finer than the one decimal shown, and stays */
+      function type(v) { var b = st().pads[pad].bpm; if (b == null || v.toFixed(1) !== b.toFixed(1)) SMP.setBpm(pad, v); render(); }
+      num.onclick = function () { tapNum('smpPadBpm', 20, 999, type, false, 1); };
+      warp.addEventListener('click', function () { flip('warp'); });
+      half.addEventListener('click', function () { SMP.setBpm(pad, st().pads[pad].bpm / 2); });
+      dbl.addEventListener('click', function () { SMP.setBpm(pad, st().pads[pad].bpm * 2); });
+      add(speed, add(h('span', 'smp-cap'), h('span', '', 'SPEED'), why));
+      var k = FX.knob(speed, { value: p.speed, min: 50, max: 200, readout: 'always', cls: 'smk',
+        onchange: function (v) { if (v !== st().pads[pad].speed) SMP.set(pad, 'speed', v); } });
+      add(el.body, add(h('div', 'smp-time'), add(h('div', 'smp-tline'), warp, num, unit, half, dbl, h('span', 'smp-sp'), beats), add(h('div', 'smp-tline'), seg, h('span', 'smp-sp'), speed)));
+      knobs.time = { speed: k };
+      function paint() {
+        var q = st().pads[pad], n = document.getElementById('smpPadBpm'), has = q.bpm != null, off = has ? SMPC.tapeRate(TF.state.bpm, q.bpm) : 1;
+        if (n) { n.textContent = bpmText(pad); n.classList.toggle('none', !has); }      /* not there while it is being typed */
+        unit.hidden = !has; beats.textContent = beatsText(q).toUpperCase();
+        warp.classList.toggle('on', q.warp);
+        half.classList.toggle('smp-idle', !has || q.bpm < 40); dbl.classList.toggle('smp-idle', !has || q.bpm > 499.5);
+        half.classList.toggle('hint', off < SMPC.T.hintLo); dbl.classList.toggle('hint', off > SMPC.T.hintHi);   /* the one that brings it nearer the master */
+        fits.forEach(function (b) { b.classList.toggle('on', b.dataset.k === q.fit); });
+        var dead = q.warp ? (has ? 'tempo sets it' : 'no tempo: as recorded') : q.fit === 'tape' ? 'tape: pitch sets it' : '';
+        speed.classList.toggle('dim', !!dead); why.textContent = dead || q.speed + ' %';
+        k.set(q.speed);
+      }
+      paint();
+      return { update: paint, destroy: function () { delete knobs.time; } };
+    },
     env: knobPage('env', [
       { key: 'att', name: 'ATTACK', min: 0, max: 100, fmt: function (v) { return ms(SMPC.attMs(v)); } },
       /* One knob, two jobs. A one-shot fades out over it (FULL: it does not). With HOLD on it is what
@@ -404,12 +454,14 @@ var SMPUI = (function () {
   }
   function paintScreen() {
     var s = st(), sel = s.sel, p = s.pads[sel], buf = SMP.buffers[sel];
-    var name = LIVE_PAGES.indexOf(s.page) >= 0 ? s.page : 'wave', whole = BUS_PAGES[name];
+    var name = PAGES[s.page] ? s.page : 'wave', whole = BUS_PAGES[name];
     var key = copyFrom !== null ? 'copy:' + copyFrom : whole ? name : buf ? name + ':' + sel + ':' + p.id : 'empty:' + sel;
     el.num.textContent = whole && copyFrom === null ? '' : two(sel + 1);
     el.name.textContent = whole && copyFrom === null ? whole : buf ? (p.name || 'sound') : 'empty';
     [].forEach.call(el.pages.children, function (b) { b.classList.toggle('on', b.dataset.p === name); });
     if (key === built) { if (pageApi && pageApi.update) pageApi.update(p); return; }
+    /* a number still being typed on the page that goes: take it. iOS would drop it without a word */
+    if (el.body.contains(document.activeElement)) document.activeElement.blur();
     if (pageApi && pageApi.destroy) pageApi.destroy();
     pageApi = null; built = key;
     el.body.textContent = ''; el.foot.textContent = ''; el.tools.textContent = '';
@@ -446,7 +498,8 @@ var SMPUI = (function () {
   }
   function render() {
     if (!mounted) return;
-    el.bpm.textContent = typeof TF !== 'undefined' ? TF.state.bpm : 120;
+    var bpm = document.getElementById('smpMaster');
+    if (bpm) bpm.textContent = TF.state.bpm;                 /* not there while it is being typed */
     paintPads(); paintModes(); paintScreen();
   }
 

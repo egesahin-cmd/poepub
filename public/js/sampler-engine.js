@@ -15,6 +15,11 @@
      loop                repeats S..E; without HOLD it latches and the next tap stops it
      rev                 plays a reversed copy of S..E, kept beside the pad's buffer
      tone, vol           the pad's strip, shared by all its voices
+     warp, fit, speed    how its length is fitted to a tempo: see "what a hit plays"
+
+   A voice that is fitted to something is not one source but a row of them, each started at its own
+   moment by the clock further down, on the master's beat (TRACKER's BPM) when the pad is warped:
+     piece source -> its own gain (5 ms fades) -> vg -> ...
 
    Saved pads are loaded at boot WITHOUT creating the AudioContext (buffers are
    made with `new AudioBuffer`), so nothing here wakes audio until a pad is hit.
@@ -119,7 +124,7 @@ var SMP = (function () {
       for (var i = 0; i < N; i++) if (buffers[i] === buffer) {
         onsets[i] = r.onsets;
         if (r.analysis !== undefined && state.pads[i].bpmBy !== 'hand') { state.pads[i].heard = r.analysis; state.pads[i].bpmBy = 'auto'; judge(i); judged = true; }
-        carve(i);
+        carve(i); refit(i);
       }
       if (judged) save();
       changed();
@@ -143,14 +148,16 @@ var SMP = (function () {
   }
   function carve(pad) {
     var b = buffers[pad], p = state.pads[pad], sp = b && span(b, p);
-    slices[pad] = b && onsets[pad] ? SMPC.slices(onsets[pad], sp.s, sp.e, p.bpm) : null;
+    slices[pad] = b && onsets[pad] ? SMPC.zeroCuts(SMPC.slices(onsets[pad], sp.s, sp.e, p.bpm), b.getChannelData(0), b.sampleRate, sp.s) : null;
   }
+  /* Another tempo or other hits: a loop that is running takes them up (one that plays as one source anyway goes on). */
+  function refit(pad) { running(pad).forEach(function (v) { if (v.plan || planOf(pad, v.r, v.r0)) again(v); }); }
   /* The owner's own number (typed, halved or doubled): 20 to 999. */
   function setBpm(pad, bpm) {
     var p = state.pads[pad];
     if (!buffers[pad] || !isFinite(+bpm) || !(+bpm > 0)) return;
     p.bpm = Math.max(20, Math.min(999, +bpm)); p.bpmBy = 'hand';
-    judge(pad); carve(pad);
+    judge(pad); carve(pad); refit(pad);
     save(); changed();
   }
 
@@ -349,6 +356,7 @@ var SMP = (function () {
     v.dead = true;
     var a = voices[v.pad], k = a.indexOf(v);
     if (k >= 0) a.splice(k, 1);
+    v.live.slice().forEach(function (pc) { lose(v, pc); });
     try { v.vg.disconnect(); } catch (e) {}
     unlight(v);
   }
@@ -362,7 +370,7 @@ var SMP = (function () {
       g.setTargetAtTime(0, at, f.tc);
       v.src.stop(at + f.tail);
     } catch (e) {}
-    v.until = at + f.tail;
+    v.until = v.cap = at + f.tail;
   }
   /* Let go of a voice at `at`. With DECAY below FULL the sound rings out over that time;
      at FULL there is no tail to give it, and it is cut. */
@@ -372,12 +380,173 @@ var SMP = (function () {
     var d = SMPC.decMs(state.pads[v.pad].dec) / 1000;
     end(v, at, isFinite(d) ? { tc: d / 3, tail: d * 2 } : CUT);
   }
+  function running(pad) { return voices[pad].filter(function (v) { return !v.dead && v.loop && v.until === Infinity; }); }   /* loops nobody has stopped yet */
+  /* The pitch envelope: the rate at t, and the seconds of sound it plays from t1 to t2 (both before the
+     master's tempo has its say). It runs from the hit, whichever source is sounding by then. */
+  function left(v, t) { return Math.exp(-Math.max(0, t - v.at) / v.tau); }
+  function rateAt(v, t) { return v.r + (v.r0 - v.r) * left(v, t); }
+  function played(v, t1, t2) { return v.r * (t2 - t1) + (v.r0 - v.r) * v.tau * (left(v, t1) - left(v, t2)); }
+
+  /* ── what a hit plays ──
+     Most pads need one source: S to E at one speed, looped by the browser. planOf returns null for those.
+     A pad fitted to something is a row of pieces:
+       FIT beats  its slices, each put where it belongs at the new tempo (WARP) or speed (SPEED), at its
+                  own pitch. With nothing to fit, or a single hit to cut, it plays as TAPE does.
+       FIT tape   with WARP: one piece, as fast as the master is against the pad.
+       LOOP       with WARP: whatever the pieces, the loop is a whole number of the master's beats and is
+                  started again at each boundary. A loop left to itself drifts.
+     list  the pieces { pos, from, dur, soft }: pos in beats (warp) or in seconds of the sound, from and
+           dur in seconds of `buf`. soft: the sound runs on across the cut before it.
+     turn  the length of a loop in the unit of pos; 0 = played once. */
+  function planOf(pad, r, r0) {
+    var p = state.pads[pad], b = buffers[pad], sp = span(b, p), len = sp.e - sp.s, warp = p.warp && p.bpm > 0, tape = p.fit === 'tape';
+    var cut = !tape && slices[pad] && slices[pad].length > 1 ? slices[pad] : null;
+    if (warp ? !cut && !tape && !p.loop : !cut || (speedOf(p) === 100 && r === 1 && r0 === 1)) return null;
+    if (!cut) cut = [{ t: 0, dur: len }];
+    if (p.rev) { if (!revs[pad]) makeRev(pad); cut = SMPC.mirror(cut, len); }
+    var list = cut.map(function (x) { return { pos: warp ? SMPC.beatOf(x.t, p.bpm) : x.t, from: p.rev ? x.t : sp.s + x.t, dur: x.dur, soft: !!x.soft }; });
+    /* coming round to S is a hit when one sits there, else the sound is taken to run on */
+    if (!p.rev) list[0].soft = !(onsets[pad] || []).some(function (t) { return Math.abs(t - sp.s) < SMPC.HIT.gap; });
+    return { buf: p.rev ? revs[pad] : b, list: list, warp: warp, tape: warp && tape, bpm: p.bpm, len: len, turn: turnOf(p, len, r, warp) };
+  }
+  function speedOf(p) { return p.warp ? 100 : p.speed; }      /* WARP on and no tempo to follow: as it was recorded */
+  /* TAPE is shorter when it is pitched up, so it comes round sooner: still on a beat. */
+  function turnOf(p, len, r, warp) { return !p.loop ? 0 : warp ? SMPC.loopBeats(p.fit === 'tape' ? len / r : len, p.bpm) : len; }
+  function rateOf(pad) {
+    var p = state.pads[pad], r = SMPC.rate(p.pitch, p.fine), q = buffers[pad] && planOf(pad, r, r);
+    return q && q.tape ? r * SMPC.tapeRate(master(), p.bpm) : r;
+  }
+
+  /* ── pieces ──
+     Each has its own gain for its fades. A hit starts as it is, and the piece before it is out by then; where
+     the sound runs on across a cut the two cross, so that at the pad's own tempo nothing is heard of it. */
+  var FADE = 0.005, LATE = 0.01;
+  function lose(v, pc) {
+    var k = v.live.indexOf(pc);
+    if (k >= 0) v.live.splice(k, 1);
+    try { pc.src.stop(); } catch (e) {}
+    pc.g.disconnect();
+  }
+  /* Out from a to z instead of when it would have been (linear, so that two that cross add up to one). */
+  function fade(pc, a, z) {
+    var g = pc.g.gain;
+    a = Math.max(a, pc.clear, now());
+    if (pc.out <= a) return;                                 /* on its way out by then */
+    z = Math.max(z, a + 0.001);
+    g.cancelScheduledValues(Math.max(Math.min(pc.out, a), pc.clear + 1e-6));   /* past its fade-in, which ends at `clear` */
+    g.setValueAtTime(1, a); g.linearRampToValueAtTime(0, z);
+    pc.src.stop(z + 0.005);
+    pc.out = a; pc.end = z;
+  }
+  function piece(v, i, at, t) {
+    var q = v.plan, e = q.list[i], next = i + 1 < q.list.length ? q.list[i + 1].soft : q.turn > 0 && q.list[0].soft;
+    var k = q.tape ? SMPC.tapeRate(v.map.bpm(at), q.bpm) : 1, when = Math.max(at, t);
+    var miss = t - at > LATE ? played(v, at, t) * k : 0;      /* the page was held up: join the sound where it would be */
+    if (miss && e.dur - miss < 0.01) return;
+    var c = AC, src = c.createBufferSource(), g = c.createGain(), r = v.r * k, r1 = rateAt(v, when) * k, glides = Math.abs(r1 / r - 1) > 1e-4;
+    var tail = next ? Math.max(0, Math.min(FADE * r, q.buf.duration - e.from - e.dur)) : 0, dur = e.dur - miss + tail;
+    src.buffer = q.buf; src.connect(g); g.connect(v.vg);
+    src.playbackRate.value = r1;
+    if (glides) src.playbackRate.setTargetAtTime(r, when, v.tau);
+    var soft = miss > 0 || (e.soft && v.last != null), long = SMPC.lasts(dur, r, r1, v.tau), f = Math.min(FADE, long / 3);
+    var pc = { src: src, g: g, k: k, from: when, left: dur, clear: soft ? when + f : when, out: Infinity, end: Infinity };
+    if (soft) { g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(1, when + f); }
+    if (v.last) fade(v.last, e.soft ? at : at - FADE, e.soft ? at + FADE : at);
+    src.start(when, e.from + miss, dur);
+    /* A hit for "now": the phone went on playing while all this was made, so it begins a few milliseconds
+       later than it was asked to. The rest of the row is counted from when it did. */
+    var d = v.hot ? Math.max(0, c.currentTime - when) : 0;
+    if (d) { v.b0 += v.map.beat(when + d) - v.map.beat(when); v.at += d; pc.from += d; pc.clear += d; }
+    v.hot = false;
+    v.live.push(pc); v.last = pc;
+    over(v, pc);
+    src.onended = function () { lose(v, pc); };
+    if (api._onSlice) api._onSlice(v.pad, i, at + d);
+  }
+  /* The fade into a piece's own end; a glide is applied block by block, so its end is only an estimate. */
+  function over(v, pc) {
+    var r = v.r * pc.k, r1 = rateAt(v, pc.from) * pc.k, z = pc.from + SMPC.lasts(Math.max(0.001, pc.left), r, r1, v.tau) - (Math.abs(r1 / r - 1) > 1e-4 ? 0.008 : 0);
+    fade(pc, z - FADE, z);
+  }
+  /* A new pitch, or (TAPE) a new tempo, from t on, for what is sounding: its speed glides there in a few
+     milliseconds, and its end moves with it. */
+  function follow(v, t, r) {
+    v.live.forEach(function (pc) { var a = Math.max(t, pc.from); pc.left -= played(v, pc.from, a) * pc.k; pc.from = a; });
+    v.r0 *= r / v.r; v.r = r;
+    v.live.forEach(function (pc) {
+      if (v.plan.tape) pc.k = SMPC.tapeRate(v.map.bpm(pc.from), v.plan.bpm);
+      pc.src.playbackRate.setTargetAtTime(r * pc.k, pc.from, Math.abs(rateAt(v, pc.from) / r - 1) > 0.002 ? v.tau : 0.002);
+      if (pc === v.last) over(v, pc);                        /* one that has been cut short by the next keeps its end */
+    });
+    if (v.done) finish(v);
+  }
+  /* A TAPE loop that has been pitched is through sooner, or later, than it was going to be: the round it is in
+     ends on the beat nearest to that, and the ones after it have the new length. */
+  function round(v, t, p) {
+    var q = v.plan, top = v.b0 + Math.max(0, v.turns - 1) * q.turn;
+    if (!v.last) return;                                     /* not begun */
+    top += Math.max(1, Math.round(v.map.beat(v.last.end) - top));
+    while (v.map.time(top) < t + 0.02) top++;
+    v.b0 = top; v.turns = 0; q.turn = turnOf(p, q.len, v.r, true);
+  }
+  /* Its last piece is on its way: the voice ends with it, unless something ends it sooner. */
+  function finish(v) {
+    v.done = true;
+    v.until = Math.min(v.cap, v.last ? v.last.end : now());
+    try { v.src.stop(v.until + 0.005); } catch (e) {}
+  }
+
+  /* ── the clock ──
+     TRACKER's own pattern: every 25 ms, from a Worker (a page's timers are slowed down or stopped in the
+     background), whatever falls in the next 0.1 s is started, or 2 s while the page is hidden. It runs only
+     while a voice needs it. Where a piece falls is read from one map of the master's beat, which turns at
+     the very moment TRACKER's steps do (TF.onTempo); a pad on SPEED has a map of its own, in seconds. */
+  var beat = SMPC.tempoMap(master()), timer = null, ticking = false;
+  function tick() {
+    var t = now(), busy = false;
+    for (var i = 0; i < N; i++) voices[i].slice().forEach(function (v) { if (v.plan) { busy = true; advance(v, t); } });
+    if (!busy && ticking) { ticking = false; timer.postMessage('stop'); }
+  }
+  function advance(v, t) {
+    var q = v.plan, to = t + (document.hidden ? 2 : 0.1), at;
+    while (!v.done && !v.dead) {
+      at = v.map.time(v.b0 + v.turns * q.turn + q.list[v.i].pos);
+      if (at >= to || at >= v.until) return;
+      piece(v, v.i, at, t);
+      if (++v.i < q.list.length) continue;
+      if (q.turn) { v.i = 0; v.turns++; } else finish(v);
+    }
+  }
+  function wind() {                                          /* the clock on, if it is not */
+    if (!timer) {
+      timer = new Worker(URL.createObjectURL(new Blob(["var iv=null;onmessage=function(e){clearInterval(iv);iv=null;if(e.data==='start')iv=setInterval(function(){postMessage(0);},25);};"], { type: 'text/javascript' })));
+      timer.onmessage = tick;
+      document.addEventListener('visibilitychange', tick);   /* hidden: two seconds are queued at once */
+    }
+    if (!ticking) { ticking = true; timer.postMessage('start'); }
+  }
+  if (typeof TF !== 'undefined') TF.onTempo(function (t, bpm) {
+    beat.from(ticking || TF.playing ? t : now(), bpm);       /* nothing is on its way: the new tempo counts from now */
+    voices.forEach(function (a) { a.forEach(function (v) { if (!v.dead && v.plan && v.plan.tape) follow(v, t, v.r); }); });
+    changed();                                               /* the strip and the TIME page show it */
+  });
+  /* Where a loop is in its round at t: beats when it goes with the master, and seconds of the sound. */
+  function place(v, t) {
+    var q = v.plan, u;
+    if (!q) return { beats: null, sec: (v.run + played(v, v.tq, t)) % v.len };
+    u = (v.map.beat(t) - v.b0) % q.turn;
+    return { beats: q.warp ? u : null, sec: q.warp ? u * 60 / q.bpm * (q.tape ? v.r : 1) : u };
+  }
+  /* A running loop takes up a new shape (WARP, FIT, SPEED, another S, E or tempo) without starting over:
+     it keeps its place in the bar if it had one, else its place in the sound. */
+  function again(v) { start(v.pad, null, v.relAt, { vol: v.vol, tune: v.tune, by: v.by, was: v }); }
+
   function start(pad, t, tOff, o) {
     var buf = buffers[pad], p = state.pads[pad];
     if (!buf) return;                                        /* cleared while the context was waking */
-    var c = AC, t0 = c.currentTime, at = t == null || t < t0 ? t0 : t;
+    var c = AC, t0 = c.currentTime, at = t == null || t < t0 ? t0 : t, was = o.was ? place(o.was, at) : null;
     var latch = p.loop && !p.hold && tOff == null;
-    if (latch) {                                             /* a latched loop: the next tap stops it and starts nothing */
+    if (latch && !was) {                                     /* a latched loop: the next tap stops it and starts nothing */
       var on = voices[pad].filter(function (x) { return x.latch && x.until === Infinity; });
       if (on.length) { on.forEach(function (x) { end(x, at, CUT); }); return; }
     }
@@ -385,23 +554,30 @@ var SMP = (function () {
     if (!sounding()) settle();                               /* the bus was silent: no glide may be left over on it */
     if (!voices[pad].length) applyStrip(pad, true);          /* nothing of this pad is sounding: no glide may be left over */
     voices[pad].forEach(function (x) { end(x, at, CUT); });  /* a pad is one voice */
-    var src = c.createBufferSource(), vg = c.createGain(), g = vg.gain;
-    var sp = span(buf, p), from = sp.s, dur = sp.e - sp.s;
-    if (p.rev) { if (!revs[pad]) makeRev(pad); buf = revs[pad]; from = 0; dur = buf.duration; }
-    src.buffer = buf;
-    src.connect(vg); vg.connect(st.lp);
+    var vg = c.createGain(), g = vg.gain, sp = span(buf, p), dur = sp.e - sp.s;
+    vg.connect(st.lp);
 
     /* pitch: the rate, and the glide into it from BEND semitones away */
-    var tune = o.tune || 0, r = SMPC.rate(p.pitch + tune, p.fine), r0 = r * Math.pow(2, p.bend / 12), tau = SMPC.bendMs(p.bendT) / 3000;
-    src.playbackRate.value = r0;
-    if (r0 !== r) src.playbackRate.setTargetAtTime(r, at, tau);
+    var tune = o.tune || 0, r = SMPC.rate(p.pitch + tune, p.fine), r0 = was ? r : r * Math.pow(2, p.bend / 12), tau = SMPC.bendMs(p.bendT) / 3000;
+    var plan = planOf(pad, r, r0), src = plan ? c.createConstantSource() : c.createBufferSource();
+    var v = { pad: pad, src: src, vg: vg, at: at, until: Infinity, cap: Infinity, by: o.by || null, lit: false, dead: false, loop: p.loop,
+              hold: p.hold, latch: latch, rev: p.rev, tune: tune, vol: o.vol, relAt: null, r: r, r0: r0, tau: tau,
+              plan: plan, live: [], last: null, done: false, i: 0, turns: 0, hot: at === t0 && !was,   /* a row of pieces: what has been started */
+              run: was ? Math.max(0, was.sec % dur) : 0, tq: at, len: dur };                     /* one source: how far it had got at tq */
 
     /* how long it sounds: a loop until it is stopped, anything else until E */
-    var fin = p.loop ? Infinity : at + SMPC.lasts(dur, r, r0, tau);
+    var fin = at + SMPC.lasts(dur, r, r0, tau);
+    if (plan) {
+      v.map = plan.warp ? beat : SMPC.tempoMap(0.6 * speedOf(p));                   /* SPEED: seconds of the sound as beats, 60 bpm at 100 % */
+      v.b0 = v.map.beat(at);
+      if (was) v.b0 -= plan.warp ? (was.beats != null ? was.beats : SMPC.beatOf(was.sec, p.bpm) / (plan.tape ? r : 1)) : was.sec % dur;
+      fin = v.map.time(v.b0 + (plan.warp ? SMPC.beatOf(dur, p.bpm) / (plan.tape ? r : 1) : dur));
+    }
+    if (p.loop) fin = Infinity;
     /* the fade into E: 5 ms, or earlier when the length is only an estimate (the browser applies a
        gliding rate block by block). Never more than the last quarter of a very short sound. */
     var guard = Math.min(r0 !== r ? 0.013 : 0.005, (fin - at) / 4);
-    var level = v2g(o.vol == null ? 100 : o.vol), att = SMPC.attMs(p.att) / 1000, dec = SMPC.decMs(p.dec) / 1000;
+    var level = v2g(o.vol == null ? 100 : o.vol), att = was ? FADE : SMPC.attMs(p.att) / 1000, dec = SMPC.decMs(p.dec) / 1000;
 
     /* amp: fade in, then (a one-shot only) fade out; whatever happens, never end on a click */
     var top = at + att, peak = level, stopAt = null;
@@ -411,22 +587,35 @@ var SMP = (function () {
       g.setTargetAtTime(0, top, dec / 3);
       if (top + dec * 2 < fin) { fin = top + dec * 2; stopAt = fin; }               /* silent long before E: stop there */
     }
-    if (fin < Infinity && stopAt == null) g.setTargetAtTime(0, fin - guard, CUT.tc);
 
-    if (p.loop) {
-      src.loop = true;
-      if (!p.rev) { src.loopStart = sp.s; src.loopEnd = sp.e; }                    /* the reversed copy IS S..E: it loops whole */
-      src.start(at, from);
-    } else src.start(at, from, dur);
+    if (plan) {
+      /* Nothing passes through the voice between two pieces, and Chrome leaves the timeline of such a node
+         standing: the envelope would wait out every gap. A constant far below hearing keeps it running,
+         and is what ends the voice. */
+      src.offset.value = 1e-6; src.connect(vg); src.start(at);
+      if (stopAt != null) v.until = v.cap = stopAt;
+    } else {
+      if (p.rev) { if (!revs[pad]) makeRev(pad); buf = revs[pad]; }
+      var from = p.rev ? 0 : sp.s;
+      src.buffer = buf; src.connect(vg);
+      src.playbackRate.value = r0;
+      if (r0 !== r) src.playbackRate.setTargetAtTime(r, at, tau);
+      if (fin < Infinity && stopAt == null) g.setTargetAtTime(0, fin - guard, CUT.tc);
+      if (p.loop) {
+        src.loop = true;
+        if (!p.rev) { src.loopStart = sp.s; src.loopEnd = sp.e; }                  /* the reversed copy IS S..E: it loops whole */
+        src.start(at, from + v.run);
+      } else src.start(at, from, dur);
+      v.until = fin;
+      if (api._onSlice) api._onSlice(pad, 0, at);
+    }
     if (stopAt != null) src.stop(stopAt);
-
-    var v = { pad: pad, src: src, vg: vg, at: at, until: fin, by: o.by || null, lit: false, dead: false,
-              hold: p.hold, latch: latch, rev: p.rev, tune: tune, relAt: null };
     src.onended = function () { drop(v); };
     voices[pad].push(v);
     queueLight(v);
     if ((p.hold || p.loop) && tOff != null) rel(v, Math.max(tOff, at));
-    if (api._onPlay) api._onPlay(pad, at);
+    if (plan) { advance(v, t0); wind(); }
+    if (api._onPlay && !was) api._onPlay(pad, at);
   }
   /* t: a context time, or null for now.
      tOff: when to let go, for a HOLD or LOOP pad (TRACKER's note length); a one-shot ignores it.
@@ -528,11 +717,14 @@ var SMP = (function () {
     for (k in p) next[k] = p[k];
     next[key] = value;
     next = SMPC.normPad(next);
+    /* WARP brings BEATS with it, once: after that, or once FIT has been picked by hand, FIT is the owner's */
+    if (next.warp && !p.warp) { if (next.fit === 'tape' && !next.warpedOnce) next.fit = 'beats'; next.warpedOnce = true; }
+    if (key === 'fit') next.warpedOnce = true;
     if (b) {                                                 /* S and E stay inside the sound, 10 ms apart at least */
       next.e = Math.max(0.01, Math.min(next.e > 0 ? next.e : b.duration, b.duration));
       next.s = Math.max(0, Math.min(next.s, next.e - 0.01));
     }
-    var moved = next.s !== p.s || next.e !== p.e, mode = next.hold !== p.hold || next.loop !== p.loop;
+    var moved = next.s !== p.s || next.e !== p.e, mode = next.hold !== p.hold || next.loop !== p.loop, shape = moved || next.warp !== p.warp || next.fit !== p.fit;
     if (b && next.rev && !p.rev) {
       var sp = span(b, next);
       if (mem() + SMPC.memBytes(Math.round((sp.e - sp.s) * b.sampleRate), b.numberOfChannels) > SMPC.LIM.mem) return { ok: false, why: 'mem' };
@@ -542,12 +734,18 @@ var SMP = (function () {
     if (!p.rev) revs[pad] = null;
     else if (b && (!revs[pad] || moved)) makeRev(pad);
     if (key === 'vol' || key === 'tone') applyStrip(pad);
-    var t = now();
-    voices[pad].forEach(function (v) {
-      if (v.dead || v.until !== Infinity) return;            /* only a loop, which would otherwise go on as it was */
+    var t = now(), tuned = key === 'pitch' || key === 'fine';
+    if (mode || shape || tuned || key === 'speed') running(pad).forEach(function (v) {   /* only a loop, which would otherwise go on as it was */
+      var r = SMPC.rate(p.pitch + v.tune, p.fine), q = v.plan;
       if (mode) { end(v, t, CUT); return; }                  /* HOLD or LOOP changed under it: nothing is left that would stop it */
-      if (moved && !v.rev) { v.src.loopStart = p.s; v.src.loopEnd = p.e; }
-      if (key === 'pitch' || key === 'fine') v.src.playbackRate.setTargetAtTime(SMPC.rate(p.pitch + v.tune, p.fine), t, 0.01);
+      if (q ? shape : planOf(pad, r, r)) { again(v); return; }
+      if (q) {
+        if (tuned) { follow(v, t, r); if (q.tape) round(v, t, p); }
+        else if (!q.warp) v.map.from(t + 0.1, 0.6 * speedOf(p));
+        return;
+      }
+      if (moved && !v.rev) { v.src.loopStart = p.s; v.src.loopEnd = p.e; v.len = p.e - p.s; }
+      if (tuned) { v.run += played(v, v.tq, t); v.tq = t; v.r0 *= r / v.r; v.r = r; v.src.playbackRate.setTargetAtTime(r, t, 0.01); }
     });
     save(); changed();
     return { ok: true };
@@ -714,6 +912,8 @@ var SMP = (function () {
     _rev: function (pad) { return revs[pad] || null; },
     _voices: function (pad) { var t = now(); return voices[pad].filter(function (v) { return !v.dead && v.until > t; }).length; },
     _onPlay: null,
+    /* tests: cb(pad, which piece, its time) for every piece started; the rate the pad's next source would get; is the clock running */
+    _onSlice: null, _rateOf: rateOf, get _ticking() { return ticking; },
     rec: {
       start: recStart, stop: recStop, KEYS: REC_KEYS, _tapOf: tapOf,
       get active() { return !!rec; },

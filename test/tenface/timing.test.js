@@ -196,3 +196,12 @@ test('a 32-step lane wraps at 32 and plays steps on pages 2', () => {
   assert.deepEqual(ev.map((e) => e.step), [0, 20, 0]);
   near(ev[2].t, 4);
 });
+
+test('onGrid: every sixteenth of the rate-1 grid once, as a rate-1 lane steps, through a slot switch and a new tempo', () => {
+  const s = defaults(), c = makeClock(s, 1), grid = [], lane = [];
+  c.onGrid((t) => grid.push(t)); c.onStep((j, i, t) => { if (j === 0) lane.push(t); });
+  c.events(1, 1.3); c.requestSlot(2, 1.3); s.bpm = 90;
+  for (let k = 0; k < 60; k++) c.events(1.3 + k * 0.1, 1.4 + k * 0.1);
+  assert.equal(s.slot, 2); assert.ok(lane.length > 30); assert.equal(grid.length, lane.length);
+  grid.forEach((t, i) => near(t, lane[i]));
+});

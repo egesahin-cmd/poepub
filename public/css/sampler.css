@@ -24,6 +24,15 @@
 .smp-stop i{width:10px;height:10px;background:#000;display:block}
 .smp-bpm{font-size:20px;white-space:nowrap}
 .smp-bpm small{font-size:9px;letter-spacing:1.5px;margin-left:4px}
+.smp-bpm-n{display:inline-block;min-width:36px;text-align:center;cursor:pointer}
+/* - and + beside it: light, they are not what the strip is for. The touch area reaches past the sign. */
+#modSampler .smp-bpm-k{position:relative;width:20px;height:30px;font-size:17px;line-height:30px;text-align:center;flex-shrink:0}
+#modSampler .smp-bpm-k::after{content:'';position:absolute;inset:-5px -6px}
+#modSampler .smp-bpm-dn{margin-right:-4px}
+#modSampler .smp-bpm-up{margin-left:-4px}
+/* a number being typed: the app's own field (index.html .vedit), in the ink of where it stands */
+#modSampler .vedit{font-family:'DM Mono',monospace;color:inherit;font-weight:400;padding:2px 6px}
+#modSampler .smp-strip .vedit{font-size:20px}
 .smp-sp{flex:1}
 #modSampler .smp-key{height:24px;padding:0 10px;border:1px solid #000;border-radius:4px;font-size:9px;letter-spacing:1.2px;display:inline-flex;align-items:center;
   background:var(--smp-paper);box-shadow:0 2px 0 #000;white-space:nowrap}
@@ -79,6 +88,28 @@
 #modSampler .smp-many .smk .fxk-top{letter-spacing:.8px}
 /* a send knob wears its unit's colour on the cap (fx.css .u-drive / .u-comp / .u-verb) */
 #modSampler .smk[class*=" u-"] .fxk-dial::after{background:var(--fxk)}
+
+/* ── TIME: two lines, WARP and the tempo, FIT and SPEED. They fit the 110 px screen and stand apart on the 150. ── */
+.smp-time{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:space-between;padding-top:5px}
+.smp-tline{display:flex;align-items:center;gap:8px;min-height:30px}
+#modSampler .smp-tline .smp-skey{height:24px;padding:0 9px;font-size:9px;flex-shrink:0}
+#modSampler .smp-tline .smp-skey::after{inset:-7px -4px}
+.smp-time-bpm{font-size:26px;font-weight:300;letter-spacing:-.5px;line-height:30px;margin-left:6px;cursor:pointer;white-space:nowrap}
+.smp-time-bpm.none{font-size:13px;letter-spacing:.2px}
+.smp-tline small{font-size:9px;letter-spacing:1.5px;margin:8px 2px 0 -5px}
+#modSampler .smp-time .vedit{font-size:20px;margin-left:6px}
+.smp-cap{font-size:8px;letter-spacing:1px;line-height:1.35;opacity:.8;white-space:nowrap}
+/* the key that brings the pad's tempo back near the master's: a second line round it */
+#modSampler .smp-skey.hint{box-shadow:0 0 0 2px var(--smp-blue),0 0 0 3px var(--smp-cream)}
+.smp-seg{display:inline-flex}
+#modSampler .smp-seg .smp-skey{border-radius:0;margin-left:-1px}
+#modSampler .smp-seg .smp-skey:first-child{border-radius:3px 0 0 3px;margin-left:0}
+#modSampler .smp-seg .smp-skey:last-child{border-radius:0 3px 3px 0}
+.smp-time-speed{display:flex;align-items:center;gap:9px}
+.smp-time-speed .smp-cap{display:flex;flex-direction:column;align-items:flex-end}
+.smp-time-speed.dim{opacity:.45;pointer-events:none}
+#modSampler .smp-time-speed .smk{--smk:34px;flex:none}
+#modSampler .smp-time-speed .fxk-lbl{display:none}            /* its value stands in the caption, where the reason stands when it is dim */
 
 /* ── what the screen shows ── */
 .smp-pages{display:flex;gap:2px;padding:7px 14px 0;height:29px;flex-shrink:0}

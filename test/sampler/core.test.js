@@ -175,6 +175,24 @@ test('slices: they cover S to E exactly, from S, whatever lies outside; no slive
   assert.deepEqual(C.slices([0.7], 0, 1, 120), [{ t: 0, dur: 1 }]);        // one hit, wherever it sits, is a one-shot
 });
 
+test('slices: a cut made on the grid says so (soft), one at a hit does not', () => {
+  assert.deepEqual(C.slices([0, 0.5, 1, 1.5], 0, 2, 120).map((x) => !!x.soft), Array.from({ length: 16 }, (_, i) => i % 4 !== 0));
+  assert.ok(C.slices([0, 0.5, 1, 1.5], 0, 2, null).every((x) => !x.soft));
+});
+
+test('zeroCuts: every cut goes back to where the wave crosses zero, 2 ms at most, and never later', () => {
+  const sr = 48000, d = sine(1, 100, sr), list = [{ t: 0, dur: 0.1 }, { t: 0.1, dur: 0.1512 }, { t: 0.2512, dur: 0.2023, soft: true }, { t: 0.4535, dur: 0.2465 }];
+  const z = C.zeroCuts(list, d, sr, 0.1);                                  // S at 0.1 s: the wave crosses zero every 5 ms
+  assert.equal(z[0].t, 0); assert.ok(Math.abs(z[2].t - 0.25) <= 1.01 / sr && z[2].t <= list[2].t, String(z[2].t)); assert.equal(z[2].soft, true);
+  assert.ok(Math.abs(z[3].t - 0.4535) <= 1 / sr, String(z[3].t));          // 3.5 ms past the last crossing: too far back, so it stays
+  let t = 0; z.forEach((x) => { assert.ok(Math.abs(x.t - t) < 1e-9); t = x.t + x.dur; }); assert.ok(Math.abs(t - 0.7) < 1e-9);
+});
+
+test('mirror: the pieces of the reversed sound, all soft (its hits are at their ends)', () => {
+  assert.deepEqual(C.mirror([{ t: 0, dur: 0.5 }, { t: 0.5, dur: 0.25 }, { t: 0.75, dur: 0.25, soft: true }], 1),
+    [{ t: 0, dur: 0.25, soft: true }, { t: 0.25, dur: 0.25, soft: true }, { t: 0.5, dur: 0.5, soft: true }]);
+});
+
 test('mono: the mix of the channels; one channel is handed back as it is', () => {
   const l = Float32Array.of(0.5, 0, -1), r = Float32Array.of(0.5, 1, 1);
   assert.equal(C.mono([l]), l); assert.deepEqual(Array.from(C.mono([l, r])), [0.5, 0.5, 0]);
@@ -234,4 +252,43 @@ test('normalize: what was heard is kept with the pad, or dropped when it makes n
   assert.deepEqual(heard({ bpm: 91.97, confidence: 0.8 }), { bpm: 91.97, confidence: 0.8 });
   assert.deepEqual(heard({ bpm: 91.97, confidence: null }), { bpm: 91.97, confidence: null });
   for (const v of [undefined, null, 5, {}, { bpm: 'x' }, { bpm: -1, confidence: 1 }]) assert.equal(heard(v), null);
+});
+
+/* ── the clock ── */
+test('clock arithmetic', () => {
+  assert.equal(C.tapeRate(90, 120), 0.75); assert.equal(C.beatOf(1.5, 120), 3); assert.equal(C.stepTime(10, 1, 120), 10.5);
+  assert.equal(C.loopBeats(2.02, 120), 4); assert.equal(C.loopBeats(0.1, 120), 1);
+  let t = 5; for (let i = 0; i < 64; i++) t = C.stepTime(t, 0.25, 97); assert.ok(Math.abs(t - (5 + 16 * 60 / 97)) < 1e-9);
+});
+
+test('tempoMap: the beat runs on through a change of tempo without a jump', () => {
+  const m = C.tempoMap(120);
+  assert.equal(m.beat(2), 4); assert.equal(m.time(4), 2);
+  m.from(2, 60);                                                           // from 2 s on, half as fast
+  assert.equal(m.beat(2), 4); assert.equal(m.beat(3), 5); assert.equal(m.time(6), 4);
+  assert.equal(m.time(3), 1.5);                                            // what lay before the change stays where it was
+  m.from(4, 120); m.from(4, 90); assert.ok(Math.abs(m.time(9) - 6) < 1e-9);   // two words for one moment: the later counts
+  m.from(3, 60); assert.equal(m.time(9), 7);                               // a change that had not come yet is dropped
+  m.from(0, 240); assert.equal(m.beat(1), 4);
+  m.from(2, 90); assert.equal(m.bpm(1.9), 240); assert.equal(m.bpm(2), 90);   // the tempo at a moment
+});
+
+test('tempoMap fed by TRACKER keeps a loop on its steps through a sweep of 30 %', () => {
+  const TF = require('../../public/js/tenface.js')._, s = TF.defaults(), ck = TF.makeClock(s, 1), m = C.tempoMap(120), steps = [];
+  let last = 0, at = 4; s.bpm = 120;
+  ck.onStep((j, i, t) => { if (j === 0) steps.push(t); }); ck.onGrid((t) => m.from(t, s.bpm));
+  const b0 = m.beat(1), loop = [];
+  for (let ms = 0; ms < 20000; ms++) {
+    const now = ms / 1000;
+    if (now >= at && s.bpm > 84) { s.bpm--; at += 0.04; }
+    if (ms % 25 === 0) { ck.events(Math.max(last, now), now + 0.1); last = now + 0.1; }
+    if (ms % 25 === 13) for (let t; (t = m.time(b0 + loop.length / 4)) < now + 0.1;) loop.push(t);
+  }
+  const off = loop.slice(0, steps.length).map((t, i) => Math.abs(t - steps[i]));
+  assert.ok(loop.length > 100 && s.bpm === 84);
+  assert.ok(Math.max(...off) < 0.002, 'worst ' + Math.max(...off)); assert.ok(off[off.length - 1] < 1e-6, 'left over ' + off[off.length - 1]);
+});
+
+test('a pad remembers that WARP has chosen BEATS for it once', () => {
+  assert.equal(C.pad().warpedOnce, false); assert.equal(C.normPad({ warpedOnce: true }).warpedOnce, true); assert.equal(C.normPad({ warpedOnce: 'yes' }).warpedOnce, false);
 });

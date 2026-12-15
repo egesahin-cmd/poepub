@@ -22,7 +22,7 @@ var SMPC = (function () {
   function pad() {
     return { id: null, name: '', s: 0, e: 0, vol: 80, pitch: 0, fine: 0, tone: 0,
              hold: false, loop: false, rev: false, att: 0, dec: 100, bend: 0, bendT: 30,
-             warp: false, fit: 'tape', speed: 100, bpm: null, bpmBy: null, beats: null, heard: null, meta: null };
+             warp: false, fit: 'tape', warpedOnce: false, speed: 100, bpm: null, bpmBy: null, beats: null, heard: null, meta: null };
   }
   function defaults() {
     var s = { v: 1, sel: 0, page: 'wave', src: 'file', pads: [],
@@ -54,7 +54,7 @@ var SMPC = (function () {
       hold: bool(o.hold, d.hold), loop: bool(o.loop, d.loop), rev: bool(o.rev, d.rev),
       att: num(o.att, 0, 100, d.att), dec: num(o.dec, 0, 100, d.dec),
       bend: int(o.bend, -24, 24, d.bend), bendT: num(o.bendT, 0, 100, d.bendT),
-      warp: bool(o.warp, d.warp), fit: pick(o.fit, FITS, d.fit), speed: num(o.speed, 50, 200, d.speed),
+      warp: bool(o.warp, d.warp), fit: pick(o.fit, FITS, d.fit), warpedOnce: bool(o.warpedOnce, d.warpedOnce), speed: num(o.speed, 50, 200, d.speed),
       bpm: typeof o.bpm === 'number' && isFinite(o.bpm) ? Math.max(20, Math.min(999, o.bpm)) : null,
       bpmBy: pick(o.bpmBy, ['auto', 'hand'], null),
       beats: typeof o.beats === 'number' && isFinite(o.beats) ? int(o.beats, 1, 256, 1) : null,
@@ -118,6 +118,12 @@ var SMPC = (function () {
       if (b >= 0 && b <= last && data[b] * data[b + 1] <= 0) return b;
       if (a >= 0 && a <= last && data[a] * data[a + 1] <= 0) return a;
     }
+    return i;
+  }
+  /* The same, but only ever looking back, win samples at most: a cut may come a hair before the hit it
+     belongs to, never after it. */
+  function zeroBack(data, i, win) {
+    for (var a = i; a >= 0 && a >= i - win; a--) if (data[a] * data[a + 1] <= 0) return a;
     return i;
   }
   /* Where the sound is: s a little before the first sample over -50 dBFS, e a
@@ -241,8 +247,9 @@ var SMPC = (function () {
     return out;
   }
   /* The pieces BEATS plays: [{t, dur}], t in seconds from s, covering s..e without a hole. They begin at
-     the hits; with a tempo, anything longer than an eighth note is also cut every sixteenth. A sound
-     with a single hit stays whole: it is a one-shot, and warp must not touch it. */
+     the hits; with a tempo, anything longer than an eighth note is also cut every sixteenth (`soft`: the
+     sound runs on across such a cut, so it is crossed with a fade). A sound with a single hit stays whole:
+     it is a one-shot, and warp must not touch it. */
   function slices(hits, s, e, bpm) {
     var len = e - s, cut = [0], out = [], i, k;
     var inside = hits.map(function (t) { return t - s; }).filter(function (t) { return t > -HIT.gap && t < len - HIT.gap; });
@@ -251,9 +258,27 @@ var SMPC = (function () {
     for (i = 0; i < cut.length; i++) {
       var a = cut[i], b = i + 1 < cut.length ? cut[i + 1] : len, st = bpm ? 15 / bpm : 0, at = [a];
       if (bpm && b - a > 2 * st + 1e-6) for (k = 1; a + k * st < b - HIT.gap; k++) at.push(a + k * st);
-      for (k = 0; k < at.length; k++) out.push({ t: at[k], dur: (k + 1 < at.length ? at[k + 1] : b) - at[k] });
+      for (k = 0; k < at.length; k++) {
+        out.push({ t: at[k], dur: (k + 1 < at.length ? at[k + 1] : b) - at[k] });
+        if (k) out[out.length - 1].soft = true;
+      }
     }
     return out;
+  }
+  /* Those pieces with every cut moved back to where the wave crosses zero, 2 ms at most, so that one can
+     begin without a fade and not click. `s` is where in data (seconds) the pieces are counted from. */
+  function zeroCuts(list, data, sr, s) {
+    var end = list[list.length - 1].t + list[list.length - 1].dur, win = Math.round(0.002 * sr);
+    var at = list.map(function (p, k) { return k ? zeroBack(data, Math.round((s + p.t) * sr), win) / sr - s : 0; });
+    return list.map(function (p, k) {
+      var q = { t: at[k], dur: (k + 1 < at.length ? at[k + 1] : end) - at[k] };
+      if (p.soft) q.soft = true;
+      return q;
+    });
+  }
+  /* The pieces of the sound played backwards. A hit is now at the END of its piece, so every cut is soft. */
+  function mirror(list, len) {
+    return list.map(function (p) { return { t: Math.max(0, len - p.t - p.dur), dur: p.dur, soft: true }; }).reverse();
   }
 
   /* ── which tempo ──────────────────────────────────────────────────────────
@@ -305,6 +330,33 @@ var SMPC = (function () {
     }
     bpm = fold(bpm, o.master);
     return bpm ? { bpm: bpm, beats: beatsOf(o.dur, bpm), by: by } : { bpm: null, beats: null, by: null };
+  }
+
+  /* ── the clock ── */
+  function tapeRate(master, padBpm) { return master / padBpm; }
+  function beatOf(sec, padBpm) { return sec * padBpm / 60; }
+  function stepTime(prevT, dBeats, master) { return prevT + dBeats * 60 / master; }
+  /* A warped loop comes round after a whole number of the master's beats. */
+  function loopBeats(sec, padBpm) { return Math.max(1, Math.round(beatOf(sec, padBpm))); }
+  /* The beat as the audio clock goes by: stretches of even tempo, each taking up the count where the one
+     before it left off. Everything that keeps to one beat reads the same map, so nothing can drift from
+     anything else through a change of tempo, however many there are. */
+  function tempoMap(bpm) {
+    var seg = [{ t: 0, b: 0, bpm: bpm }];
+    function holds(key, v) { var i = seg.length - 1; while (i > 0 && seg[i][key] > v) i--; return seg[i]; }
+    function beat(t) { var s = holds('t', t); return s.b + beatOf(t - s.t, s.bpm); }
+    return {
+      beat: beat,
+      bpm: function (t) { return holds('t', t).bpm; },
+      time: function (b) { var s = holds('b', b); return stepTime(s.t, b - s.b, s.bpm); },
+      /* From t on the tempo is bpm; a change that was still to come after t is dropped. */
+      from: function (t, bpm) {
+        var b = beat(t);
+        while (seg.length && seg[seg.length - 1].t >= t) seg.pop();
+        if (!seg.length || seg[seg.length - 1].bpm !== bpm) seg.push({ t: t, b: b, bpm: bpm });
+        if (seg.length > 64) seg.shift();                      /* seconds ago: nobody asks for that any more */
+      }
+    };
   }
 
   /* The bus EQ: three fixed bands, each +-`range` dB. */
@@ -421,7 +473,8 @@ var SMPC = (function () {
     linkId: linkId, linkStart: linkStart, fmtTime: fmtTime, parseTime: parseTime,
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
-    HIT: HIT, onsets: onsets, mono: mono, slices: slices,
+    HIT: HIT, onsets: onsets, mono: mono, slices: slices, zeroCuts: zeroCuts, mirror: mirror,
+    tapeRate: tapeRate, beatOf: beatOf, stepTime: stepTime, loopBeats: loopBeats, tempoMap: tempoMap,
     T: T, lengthVotes: lengthVotes, fold: fold, nameBpm: nameBpm, beatsOf: beatsOf, verdict: verdict,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
     EQ: EQ, ratioFreqs: ratioFreqs,

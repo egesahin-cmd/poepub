@@ -166,8 +166,8 @@ try {
     SMPUI.select(3); o.other = ['hold', 'loop', 'rev'].map(function (k) { return document.querySelector('.smp-mode[data-k="' + k + '"]').classList.contains('on'); }).join();
     SMPUI.select(5); o.idle = ['hold', 'loop', 'rev'].every(function (k) { return document.querySelector('.smp-mode[data-k="' + k + '"]').classList.contains('smp-idle'); });
     SMPUI.select(0); o.live = ['hold', 'loop', 'rev'].every(function (k) { return !document.querySelector('.smp-mode[data-k="' + k + '"]').classList.contains('smp-idle'); }); return o; })()`);
-  ok('LOOP and REV keys write the pad; the keys show the selected pad and rest on an empty one; WARP is not live yet', mk.loop === true && mk.rev === true && mk.copy === true && /∞/.test(mk.mark) &&
-    mk.on === 'true,true,true' && mk.other === 'false,false,false' && mk.idle === true && mk.live === true && mk.warp === true, mk);
+  ok('LOOP and REV keys write the pad; the keys show the selected pad and rest on an empty one', mk.loop === true && mk.rev === true && mk.copy === true && /∞/.test(mk.mark) &&
+    mk.on === 'true,true,true' && mk.other === 'false,false,false' && mk.idle === true && mk.live === true && mk.warp === false, mk);
   yes('with LOOP on and HOLD off the DECAY knob has nothing to act on, and shows it', await p.ev(`(function(){ SMPUI.page('env'); SMP.set(0, 'hold', false); var k = document.querySelector('.smk[data-k="dec"]'), dead = k.classList.contains('fxk-inert');
     SMP.set(0, 'hold', true); return dead && !k.classList.contains('fxk-inert'); })()`));
   await p.tap('.smp-mode[data-k="loop"]'); await p.tap('.smp-mode[data-k="rev"]');
@@ -268,6 +268,60 @@ try {
   await p.ev(`try{dismissLanding()}catch(e){}; 1`);
   await p.tap('.tab[data-tab="sampler"]');
   yes('pads whose sound has gone from the phone are named once, on the screen', await run(p, `await __w(200); return (document.querySelector('.smp-screen .smp-note') || {}).textContent === 'pads 11, 12 lost their sound' && SMP.buffers[10] === null;`));
+
+  /* ── the strip's tempo: TRACKER's own number ── */
+  const again = async (label) => { await until(label, p, `typeof SMP === 'object' && typeof SMPUI === 'object' && typeof SMPGET === 'object'`); await p.ev(HELPERS); await p.ev(`try{dismissLanding()}catch(e){}; 1`); await p.tap('.tab[data-tab="sampler"]'); await run(p, `await SMP.ready; return true;`); };
+  await run(p, `switchTab('burst'); TF.state.slots[0].lanes[1].steps[4] = 2; TF.setBpm(118); await __w(450); SMPS.flush(); return true;`);
+  await p.load('/'); await again('reloaded, TRACKER not opened');
+  const bpmBefore = await p.ev(`TF.state.bpm`), stepSetBefore = 2;
+  await p.tap('.smp-bpm-up'); await p.tap('.smp-bpm-up'); await p.tap('.smp-bpm-up'); await p.tap('.smp-bpm-dn');
+  const strip = await p.ev(`[buInitialized, TF.state.bpm, document.getElementById('smpMaster').textContent].join()`);
+  ok('+ and − in the strip set the master tempo and the strip shows it', bpmBefore === 118 && strip === 'false,120,120', strip);
+  await sleep(450); await p.load('/');
+  ok('the strip sets the master tempo and it survives a reload with TRACKER never opened', (await p.ev(`typeof buInitialized !== 'undefined' && buInitialized === false && TF.state.bpm`)) === bpmBefore + 2);
+  ok('TRACKER patterns saved earlier are still there when its tab is opened', (await p.ev(`switchTab('burst'); TF.state.slots[0].lanes[1].steps[4]`)) === stepSetBefore);
+  await again('and once more');
+  yes('the strip follows when TRACKER changes the tempo', await p.ev(`TF.setBpm(97); document.getElementById('smpMaster').textContent === '97'`));
+  await p.tap('#smpMaster');
+  const typed = await p.ev(`(function(){ var i = document.querySelector('.smp-strip input'); if (!i) return 'no input'; i.value = '133'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); return [TF.state.bpm, document.getElementById('smpMaster').textContent].join(); })()`);
+  ok('a tap on the number types it', typed === '133,133', typed);
+
+  /* ── TIME page (pad 01 holds 'hum', 2 s; pad 06 gets eight beats of clicks at 120) ── */
+  yes('TIME page: WARP, bpm with halve and double, FIT keys (no SMOOTH yet), SPEED', await p.ev(`SMPUI.select(0); SMPUI.page('time'); !!document.querySelector('.smp-time-warp') && !!document.querySelector('.smp-time-half') && !!document.querySelector('.smp-time-dbl') && [].slice.call(document.querySelectorAll('.smp-fit')).map(function(b){ return b.textContent; }).join() === 'TAPE,BEATS' && !document.querySelector('.smp-pg[data-p="time"]').classList.contains('smp-soon')`));
+  yes('SPEED is dim with its reason when tempo or tape sets the length', await p.ev(`(function(){ var k = document.querySelector('.smp-time-speed'); return k.classList.contains('dim') && /tempo sets it|tape: pitch sets it/.test(document.querySelector('.smp-time-why').textContent); })()`));
+  const tv = await run(p, `TF.setBpm(120); var o = {}, num = function () { return document.getElementById('smpPadBpm').textContent; }, beats = function () { return document.querySelector('.smp-time-beats').textContent; };
+    var done = SMP.savePad(5, __clicks(120, 8, 44100), { name: 'eight' }); await done; SMPUI.select(5); o.wait = num(); await SMP.analyse(5); o.known = num() + '|' + beats();
+    SMPUI.page('wave'); o.foot = document.querySelector('.smp-sfoot').textContent; SMP.set(5, 'e', 3.4); o.loose = document.querySelector('.smp-sfoot').textContent; SMP.set(5, 'e', 4); SMPUI.page('time');
+    await SMP.savePad(6, __sine(3, 220, 8000), { name: 'tone' }); await SMP.analyse(6); SMPUI.select(6); o.none = num() + '|' + beats() + '|' + document.querySelector('.smp-time-half').classList.contains('smp-idle');
+    SMPUI.page('wave'); o.noneFoot = document.querySelector('.smp-sfoot').textContent; SMPUI.page('time'); SMPUI.select(5); return o;`);
+  ok('the read-out: … while it listens, then the tempo and its beats, or that there is none', tv.wait === '…' && tv.known === '120.0|8 BEATS' && tv.none === 'no tempo||true', tv);
+  ok('and the same under the waveform, with the length', /^120\.0 bpm, 8 beats4\.00 s0:00\.00 to 0:04\.00$/.test(tv.foot) && /^120\.0 bpm3\.40 s/.test(tv.loose) && /^no tempo3\.00 s/.test(tv.noneFoot), tv);
+  const hint = () => p.ev(`['half', 'dbl'].filter(function (k) { return document.querySelector('.smp-time-' + k).classList.contains('hint'); }).join() + '|' + document.getElementById('smpPadBpm').textContent + '|' + SMP.state.pads[5].bpmBy`);
+  const h0 = await hint(); await p.tap('.smp-time-half'); const h1 = await hint(); await p.tap('.smp-time-dbl'); await p.tap('.smp-time-dbl'); const h2 = await hint(); await p.tap('.smp-time-half');
+  ok('halve and double write the tempo as the hand\'s own; the key that brings it back near the master is pointed out', h0 === '|120.0|auto' && h1 === 'dbl|60.0|hand' && h2 === 'half|240.0|hand' && (await hint()) === '|120.0|hand', [h0, h1, h2]);
+  await p.tap('#smpPadBpm');
+  const ty = await p.ev(`(function(){ var i = document.querySelector('.smp-time input'), o = []; if (!i) return 'no input'; i.value = '92.5'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); o.push(SMP.state.pads[5].bpm, document.getElementById('smpPadBpm').textContent);
+    SMPUI.select(6); document.getElementById('smpPadBpm').click(); i = document.querySelector('.smp-time input'); i.value = ''; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); o.push(SMP.state.pads[6].bpm === null, document.getElementById('smpPadBpm').textContent); SMPUI.select(5); SMP.setBpm(5, 120); return o.join(); })()`);
+  ok('a tap on the pad\'s tempo types it; nothing typed changes nothing', ty === '92.5,92.5,true,no tempo', ty);
+  /* iOS takes a field off the page without telling it (no blur), Chrome does tell it: made to behave as iOS does here */
+  await p.ev(`(function(){ var b = HTMLElement.prototype.blur, own = false; HTMLElement.prototype.blur = function () { own = true; try { b.call(this); } finally { own = false; } };
+    window.addEventListener('blur', window.__ios = function (e) { if (e.target.tagName === 'INPUT' && !own) e.stopImmediatePropagation(); }, true); window.__iosOff = function () { window.removeEventListener('blur', __ios, true); HTMLElement.prototype.blur = b; }; })(); 1`);
+  await p.tap('#smpPadBpm'); await p.ev(`document.querySelector('.smp-time input').value = '77'; 1`); await p.tap('.smp-pad[data-i="6"]');
+  const left = await p.ev(`(function(){ var o = [SMP.state.sel, SMP.state.pads[5].bpm, SMP.state.pads[5].bpmBy, SMP.state.pads[6].bpm === null, document.querySelectorAll('.smp-time').length, document.querySelectorAll('#smpPadBpm').length, document.getElementById('smpPadBpm').textContent, !!document.querySelector('.smp-time input')].join();
+    __iosOff(); SMP.stopAll(); SMPUI.select(5); SMP.setBpm(5, 120); return o; })()`);
+  ok('a tempo being typed is kept when another pad is tapped, and that pad shows its own', left === '6,77,hand,true,1,1,no tempo,false', left);
+  await p.tap('.smp-mode[data-k="warp"]');
+  const wk = () => p.ev(`(function(){ var q = SMP.state.pads[5]; return [q.warp, q.fit, document.querySelector('.smp-mode[data-k="warp"]').classList.contains('on'), document.querySelector('.smp-time-warp').classList.contains('on'), (document.querySelector('.smp-fit.on') || {}).textContent, document.querySelector('.smp-pad[data-i="5"] .smp-pt').textContent,
+    document.querySelector('.smp-time-speed').classList.contains('dim'), document.querySelector('.smp-time-why').textContent].join('|'); })()`);
+  const w1 = await wk(); await p.tap('.smp-time-warp'); const w2 = await wk();
+  ok('WARP, on the page and in the row of keys, is one switch; it brings BEATS with it', w1 === 'true|beats|true|true|BEATS|w|true|tempo sets it', w1);
+  ok('with WARP off and BEATS on SPEED is the hand\'s', w2 === 'false|beats|false|false|BEATS||false|100 %', w2);
+  await p.drag('.smp-time-speed .fxk', 0, -32);
+  const sv = await p.ev(`[SMP.state.pads[5].speed, document.querySelector('.smp-time-why').textContent].join()`);
+  ok('and turns with a drag', sv === '130,130 %', sv);
+  await p.tap('.smp-fit[data-k="tape"]');
+  const w3 = await wk(); ok('FIT TAPE: the pitch sets the length', w3 === 'false|tape|false|false|TAPE||true|tape: pitch sets it', w3);
+  await run(p, `SMP.set(5, 'speed', 100); await SMP.clearPad(5); await SMP.clearPad(6); TF.setBpm(120); SMPUI.page('wave'); SMPUI.select(0); return true;`);
 
   /* ── INSIDE: recording the instrument while it is played ── */
   await p.ev(`SMPGET.open(4, 'inside'); 1`);
@@ -455,6 +509,11 @@ try {
     ok(pg + ' page fits the 110 px screen', await s.ev(`SMPUI.select(0); SMPUI.page('${pg}'); (function(){ var sc = document.querySelector('.smp-screen').getBoundingClientRect(), ks = [].slice.call(document.querySelectorAll('.smp-screen .smk'));
       return sc.height === 110 && ks.length === ${pg === 'bus' || pg === 'ratio' ? 7 : 4} && ks.every(function(k, i){ var r = k.getBoundingClientRect(); return r.top >= sc.top && r.bottom <= sc.bottom && r.left >= sc.left && r.right <= sc.right && (i === 0 || r.left >= ks[i - 1].getBoundingClientRect().right); }); })()`));
   }
+  const tfit = await s.ev(`(function(){ SMP.state.pads[0].bpm = 92.3; SMP.state.pads[0].beats = 16; SMPUI.page('time'); var sc = document.querySelector('.smp-screen').getBoundingClientRect(), last = null; return ['.smp-time-warp', '#smpPadBpm', '.smp-time-half', '.smp-time-dbl', '.smp-fit[data-k="tape"]', '.smp-fit[data-k="beats"]', '.smp-time-why', '.smp-time-speed .fxk-dial'].map(function (q) {
+    var e = document.querySelector(q); if (!e) return q + ' missing'; var r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), over = last && r.top < last.bottom && r.left < last.right - 1.5 && r.top > last.top - 20 && r.left > last.left; last = r;
+    return r.top >= sc.top + 2 && r.bottom <= sc.bottom - 2 && r.left >= sc.left + 4 && r.right <= sc.right - 4 && r.width > 0 && (q === '.smp-time-why' || q.indexOf('speed') > 0 || hit === e || e.contains(hit)) && !over ? 1 : q + ' ' + [r.left, r.top, r.right, r.bottom].map(Math.round); }).join(); })()`);
+  ok('time page fits the 110 px screen', tfit === '1,1,1,1,1,1,1,1', tfit);
+  yes('the strip fits too, with − and + around the number', await s.ev(`(function(){ var last = 0; return ['.smp-stop', '.smp-bpm-dn', '#smpMaster', '.smp-bpm-up', '.smp-getkey', '.smp-dots'].every(function (q) { var r = document.querySelector(q).getBoundingClientRect(), ok = r.left >= last - 0.5 && r.right <= innerWidth - 8; last = r.right; return ok; }); })()`));
   await s.tap('.smp-dots');
   yes('the menu fits the small phone', await s.ev(`(function(){ var m = document.querySelector('.smp-menu'); if (!m) return 'no menu'; var r = m.getBoundingClientRect();
     return r.top >= 0 && r.bottom <= innerHeight && [].slice.call(m.querySelectorAll('[data-a], .smp-menu-store')).every(function (b) { var q = b.getBoundingClientRect(); return q.top >= r.top && q.bottom <= r.bottom && q.left >= 0 && q.right <= innerWidth; }); })()`));

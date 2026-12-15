@@ -262,6 +262,97 @@ try {
     SMP.set(10, 'e', 4); SMP.setBpm(10, 240); a = a && q.bpm === 240 && q.beats === 16 && q.bpmBy === 'hand'; SMP.setBpm(10, NaN); return a && q.bpm === 240;`));
   yes('a steady tone has no tempo', await run(p, `await SMP.savePad(11, __sine(3, 220, 44100), {}); await SMP.analyse(11); return SMP.state.pads[11].bpm === null && SMP.state.pads[11].bpmBy === 'auto' && SMP.slices[11].length === 1;`));
   ok('the tempo in a file name counts when the length agrees', await run(p, `var f = __wavFile(__clicks(97, 4, 44100), 'a very long file name 97bpm.wav'); SMPGET.open(12); await SMPGET.fromFile(f); var m = SMPGET.takeMeta; SMPGET.close(); return [m.bpm, m.name.length <= 12].join();`) === '97,true');
+  /* ── warp: pad 13 four beats of clicks at 120 (a 2 s loop, four pieces to a beat), pad 12 one click ── */
+  yes('(pad 13 gets its loop)', await run(p, `TF.setBpm(120); await SMP.savePad(13, __clicks(120, 4, 44100), { name: 'four' }); await SMP.analyse(13); SMP.setBpm(13, 120); SMP.set(13, 'loop', true); return SMP.slices[13].length === 16;`));
+  const wp = await run(p, `var w = function(ms){ return new Promise(function(f){ setTimeout(f, ms); }); }, got = []; SMP._onSlice = function(pad, i, t){ if (pad === 13 && i % 4 === 0) got.push(t); };
+    TF.setBpm(90); SMP.set(13, 'warp', true); var fit = SMP.state.pads[13].fit; SMP.play(13); await w(3300);
+    var slow = got[2] - got[1], loop = got[4] - got[0]; TF.setBpm(180); await w(1400); SMP.stopAll(); SMP._onSlice = null;
+    return { fit: fit, slow: slow, loop: loop, fast: got[got.length - 1] - got[got.length - 2], n: got.length };`);
+  ok('switching WARP on moves TAPE to BEATS, once', wp.fit === 'beats', wp);
+  ok('at master 90 the beats of a 120 bpm loop land every 60/90 s', Math.abs(wp.slow - 60 / 90) < 0.006, wp);
+  ok('the loop comes round after exactly four master beats', Math.abs(wp.loop - 4 * 60 / 90) < 0.006, wp);
+  ok('after the master moves to 180 the beats land every 60/180 s', Math.abs(wp.fast - 60 / 180) < 0.006, wp);
+  yes('TAPE with WARP is one speed: master / pad', await run(p, `TF.setBpm(90); SMP.set(13, 'fit', 'tape'); return Math.abs(SMP._rateOf(13) - 0.75) < 1e-9;`));
+  yes('a FIT picked by hand stays when WARP is switched on again', await run(p, `SMP.set(13, 'warp', false); SMP.set(13, 'warp', true); var f = SMP.state.pads[13].fit; SMP.set(13, 'fit', 'beats'); return f === 'tape';`));
+  yes('a single hit warps to exactly what TAPE plays', await run(p, `await SMP.savePad(12, __clicks(120, 1, 44100), {}); await SMP.analyse(12); SMP.setBpm(12, 120); SMP.set(12, 'fit', 'beats'); SMP.set(12, 'warp', true);
+    var n = 0; SMP._onSlice = function(pad){ if (pad === 12) n++; }; SMP.play(12); await new Promise(function(f){ setTimeout(f, 300); }); SMP._onSlice = null; return n === 1 && SMP._rateOf(12) === 1;`));
+  const once = await run(p, `var got = []; SMP._onSlice = function(pad, i, t){ if (pad === 12) got.push(t); }; SMP.set(12, 'loop', true); SMP.play(12); await __w(1500); SMP.stopAll(); SMP._onSlice = null; return { a: got[1] - got[0], b: got[2] - got[1], rate: SMP._rateOf(12) };`);
+  ok('and with LOOP on it comes round on the master\'s beat, at its own speed', Math.abs(once.a - 60 / 90) < 1e-6 && Math.abs(once.b - 60 / 90) < 1e-6 && once.rate === 1, once);
+  yes('WARP on a pad with no tempo plays at natural speed', await run(p, `SMP.set(11, 'warp', true); return SMP._rateOf(11) === 1;`));
+
+  /* (A piece begins up to 4 ms before the hit it is cut at, so its time is that much before the beat.)
+     Against TRACKER: the loop is started on one of its beats, then the tempo is swept down by 30 % a bpm at a time */
+  const sw = await run(p, `var beats = [], got = [], begun = false; TF.setBpm(120); TF.play();
+    SMP._onSlice = function(pad, i, t){ if (pad === 13 && i % 4 === 0) got.push(t); };
+    TF.clock.onStep(function (j, s, t) { if (j || s % 4) return; beats.push(t); if (!begun && beats.length > 1) { begun = true; SMP.play(13, t); } });
+    await __till(function () { return got.length > 2; }); for (var b = 119; b >= 84; b--) { TF.setBpm(b); await __w(40); } await __w(1600);
+    TF.stop(); SMP.stopAll(); SMP._onSlice = null;
+    var off = got.slice(0, -1).map(function (t) { return Math.min.apply(null, beats.map(function (x) { return Math.abs(x - t); })); });
+    return { n: got.length, first: off[0], worst: Math.max.apply(null, off), last: off[off.length - 1] };`);
+  ok('a warped loop started on a TRACKER beat is still on its beats after the tempo was swept by 30 %', sw.n > 6 && sw.first < 1e-6 && sw.worst < 0.005, sw);
+
+  /* what it sounds like, from the bus: pad 14 rings on between two clicks */
+  const ring = await run(p, `TF.setBpm(120); await SMP.savePad(14, __ring(2, 200, AC.sampleRate, [0, 1]), { name: 'ring' }); await SMP.analyse(14); SMP.setBpm(14, 120); SMP.set(14, 'warp', true); await __w(200);
+    var n = SMP.slices[14].length, k, at = 0, late, go = 0;
+    do {                                                     /* a take in which the Mac held the page up past a piece's time is taken again */
+      late = 0; SMP._onSlice = function (pad, i, t) { if (i && AC.currentTime > t) late++; };
+      k = await __take(function () { SMP.play(14); }, 1300); SMP.stopAll(); await __w(100);
+    } while (late && ++go < 4);
+    SMP._onSlice = null; while (Math.abs(k.d[at]) < 0.1) at++;
+    var win = Math.round(k.sr / 200), r = []; for (var i = at + Math.round(0.1 * k.sr); i < at + 0.9 * k.sr; i += win) { var s = 0; for (var q = 0; q < win; q++) s += k.d[i + q] * k.d[i + q]; r.push(Math.sqrt(s / win)); }
+    r.sort(function (a, b) { return a - b; }); return { n: n, low: r[0] / r[r.length >> 1], high: r[r.length - 1] / r[r.length >> 1] };`);
+  ok('at its own tempo a sound cut on the grid plays on without a seam', ring.n === 16 && ring.low > 0.95 && ring.high < 1.05, ring);
+  const pi = await run(p, `var got = []; SMP._onSlice = function(pad, i, t){ if (pad === 14) got.push(t); }; SMP.set(14, 'pitch', 12); var k = await __take(function () { SMP.play(14); }, 700), at = 0; SMP.stopAll(); SMP._onSlice = null; while (Math.abs(k.d[at]) < 0.1) at++;
+    var n = 0, a = at + Math.round(0.006 * k.sr), b = at + Math.round(0.056 * k.sr); for (var i = a; i < b; i++) if (k.d[i - 1] < 0 && k.d[i] >= 0) n++;
+    SMP.set(14, 'pitch', 0); return { hz: n / 0.05, gap: got[4] - got[0] };`);
+  ok('BEATS: PITCH an octave up is twice the pitch at the same length', Math.abs(pi.hz - 400) <= 20 && Math.abs(pi.gap - 0.5) < 0.005, pi);
+  const sd = await run(p, `SMP.set(13, 'warp', false); SMP.set(13, 'loop', false); SMP.set(13, 'speed', 50); var k = await __take(function () { SMP.play(13); }, 2300); SMP.stopAll(); var h = __hitsIn(k, 0.1); SMP.set(13, 'speed', 100);
+    var k2 = await __take(function () { SMP.play(13); }, 900); SMP.stopAll(); var h2 = __hitsIn(k2, 0.1); return { slow: h.map(function (x) { return x.t; }), own: h2.map(function (x) { return x.t; }) };`);
+  ok('WARP off: SPEED 50 % puts the hits twice as far apart, 100 % leaves them where they were', Math.abs(sd.slow[1] - 1) < 0.006 && Math.abs(sd.slow[2] - 2) < 0.006 && Math.abs(sd.own[1] - 0.5) < 0.006, sd);
+  const dk = await run(p, `TF.setBpm(60); SMP.set(13, 'warp', true); SMP.set(13, 'dec', 84); await __w(200); var ms = SMPC.decMs(84), k = await __take(function () { SMP.play(13); }, 1300); SMP.stopAll(); var h = __hitsIn(k, 0.02); SMP.set(13, 'dec', 100);
+    await __w(200); k = await __take(function () { SMP.play(13); }, 1300); SMP.stopAll(); var f = __hitsIn(k, 0.02); TF.setBpm(120);      /* the same two hits with no decay */
+    return { t: h[1] && h[1].t, fell: h[1] && f[1] && (h[1].pk / h[0].pk) / (f[1].pk / f[0].pk), want: Math.exp(-1 / (ms / 3000)) };`);
+  ok('DECAY runs on through the silence between two pieces', Math.abs(dk.t - 1) < 0.006 && Math.abs(dk.fell - dk.want) < 0.03, dk);
+  const wzRv = await run(p, `SMP.set(13, 'rev', true); var k = await __take(function () { SMP.play(13); }, 2200), h = __hitsIn(k, 0.1), top = Math.max.apply(null, h.map(function (x) { return x.pk; })); SMP.set(13, 'rev', false);
+    var f = await __take(function () { SMP.play(13); }, 700), hf = __hitsIn(f, 0.1); SMP.stopAll(); return { t: h.map(function (x) { return +x.t.toFixed(3); }).join(), low: Math.min.apply(null, h.map(function (x) { return x.pk; })) / hf[1].pk };`);
+  ok('REV with BEATS: the same hits backwards, whole (the last one lies in the fade into E, as with TAPE)', wzRv.t === '0,0.5,1' && wzRv.low > 0.9, wzRv);
+
+  /* TAPE with WARP follows the master while it sounds */
+  const tw2 = await run(p, `var tap = FX.ports('sampler').tap; SMP.setBpm(11, 120); SMP.set(11, 'loop', true); SMP.set(11, 'fit', 'tape'); SMP.play(11); await __w(400); var a = __freq(tap); TF.setBpm(180); await __w(400); var b = __freq(tap), v = SMP._voices(11);
+    SMP.set(11, 'pitch', 12); await __w(300); var c = __freq(tap); SMP.set(11, 'pitch', 0); SMP.play(11); await __w(250); var o = { a: a, b: b, c: c, v: v, after: SMP._voices(11) }; TF.setBpm(120); return o;`);
+  ok('TAPE with WARP: one voice, and its speed and pitch go with the master and with PITCH at once; the next tap stops it', Math.abs(tw2.a - 220) < 3 && Math.abs(tw2.b - 330) < 4 && Math.abs(tw2.c - 660) < 8 && tw2.v === 1 && tw2.after === 0, tw2);
+
+  /* changed under the finger: a running loop keeps its place in the bar */
+  const keep = await run(p, `SMP.set(13, 'loop', true); var tops = []; SMP._onSlice = function(pad, i, t){ if (pad === 13 && i === 0) tops.push(t); }; SMP.play(13); var t0 = tops[0]; await __w(700);
+    SMP.set(13, 'fit', 'tape'); await __w(700); SMP.set(13, 'fit', 'beats'); await __w(1000); var v = SMP._voices(13), lit = v === 1; SMP._onSlice = null;
+    SMP.set(13, 'warp', false); await __w(200); var off = SMP._voices(13); SMP.play(13); await __w(200);
+    return { lit: lit, v: v, off: off, after: SMP._voices(13), next: tops[tops.length - 1] - t0 };`);
+  ok('FIT or WARP switched under a running loop: it goes on as one voice, in the same place in the bar; the next tap stops it', keep.v === 1 && keep.off === 1 && keep.after === 0 && Math.abs(keep.next - 2) < 1e-6, keep);
+  const held = await run(p, `SMP.set(13, 'warp', true); SMP.set(13, 'hold', true); SMP.play(13); await __w(300); var on = SMP._voices(13), tk = SMP._ticking; SMP.release(13); await __w(300); var o = { on: on, tk: tk, off: SMP._voices(13), idle: SMP._ticking, quiet: await __peak(FX.ports('sampler').tap, 100) }; SMP.set(13, 'hold', false); return o;`);
+  ok('HOLD: letting go ends a warped loop, and the clock rests when nothing needs it', held.on === 1 && held.tk === true && held.off === 0 && held.idle === false && held.quiet < 0.001, held);
+  const stall = await run(p, `var got = []; SMP._onSlice = function(pad, i, t){ if (pad === 13) got.push([i, t]); }; SMP.play(13); await __w(400); var e = performance.now() + 420; while (performance.now() < e); await __w(700); SMP.stopAll(); SMP._onSlice = null;
+    var bad = 0; got.forEach(function (g) { if (Math.abs(g[1] - got[0][1] - g[0] * 0.125 - Math.round((g[1] - got[0][1]) / 2 - g[0] / 16) * 2) > 0.005) bad++; }); return { n: got.length, bad: bad };`);
+  ok('a page held up for 0.4 s drops what it missed and goes on in time', stall.bad === 0 && stall.n >= 8 && stall.n <= 14, stall);
+  /* the same, heard: where in the SOUND it goes on. Its times alone would not show a sound that starts over. */
+  const ts = (h) => h.map((x) => +x.t.toFixed(3)), on = (got, want) => got.length >= want.length && want.every((t, i) => Math.abs(got[i] - t) < 0.008);
+  const seam = await run(p, `SMP.set(13, 'fit', 'tape'); await __w(200); var k = await __take(async function () { SMP.play(13); await __w(1750); var e = performance.now() + 420; while (performance.now() < e); }, 1100); SMP.stopAll(); return __hitsIn(k, 0.1);`);
+  ok('a round that comes late is joined where it would be by then: the hit it missed is gone, the next ones are on the beat', on(ts(seam), [0, 0.5, 1, 1.5, 2.5, 3]), ts(seam));
+  const plain = await run(p, `SMP.set(13, 'warp', false); await __w(200); var k = await __take(async function () { SMP.play(13); await __w(700); SMP.set(13, 'warp', true); }, 1500); SMP.stopAll(); return __hitsIn(k, 0.1);`);
+  ok('WARP switched on under a plain loop: it goes on from the same place in the sound', on(ts(plain), [0, 0.5, 1, 1.5, 2]), ts(plain));
+  const up = await run(p, `SMP.set(13, 'warp', false); await __w(200); var k = await __take(async function () { SMP.play(13); await __w(350); SMP.set(13, 'pitch', 12); await __w(480); SMP.set(13, 'warp', true); }, 900); SMP.stopAll(); SMP.set(13, 'pitch', 0); SMP.set(13, 'fit', 'beats'); return __hitsIn(k, 0.1);`);
+  const gaps = ts(up).slice(1).map((t, i, a) => i ? +(t - a[i - 1]).toFixed(3) : null).slice(1);
+  ok('and from there too when it had been pitched on the way', gaps.length >= 4 && gaps.every((g) => Math.abs(g - 0.25) < 0.008), [ts(up), gaps]);
+  const die = await run(p, `TF.setBpm(120); await SMP.savePad(14, __sine(1, 2000, AC.sampleRate), { name: 'tone' }); await SMP.analyse(14); SMP.setBpm(14, 120); SMP.set(14, 'fit', 'tape'); SMP.set(14, 'warp', true); await __w(200);
+    var k = await __take(async function () { SMP.play(14); await __w(300); TF.setBpm(180); }, 900), d = k.d, a = 0, z = d.length - 1; TF.setBpm(120); while (Math.abs(d[a]) < 0.02) a++; while (Math.abs(d[z]) < 0.001) z--;
+    function pk(i, j) { for (var m = 0; i < j; i++) m = Math.max(m, Math.abs(d[i])); return m; }
+    return { len: (z - a) / k.sr, end: pk(z - Math.round(0.0015 * k.sr), z + 1) / pk(a + 4800, a + 9600) };`);
+  ok('TAPE with WARP, the tempo moved half-way: it is over sooner, and still fades into its end', die.len > 0.7 && die.len < 0.95 && die.end < 0.5, die);
+  const soon = await run(p, `TF.setBpm(90); await SMP.savePad(13, __clicks(120, 4, 44100), { name: 'four' }); SMP.set(13, 'loop', true); SMP.set(13, 'warp', true); var got = []; SMP._onSlice = function(pad, i, t){ if (pad === 13) got.push([i, t]); };
+    var unknown = SMP.listening(13) && SMP.state.pads[13].bpm === null; SMP.play(13); await SMP.analyse(13); await __w(1700); var v = SMP._voices(13); SMP.stopAll(); SMP._onSlice = null; var b = got.filter(function (g) { return g[0] % 4 === 0; }).slice(-2);
+    return { unknown: unknown, v: v, n: got.length, beat: b.length > 1 && b[1][1] - b[0][1] };`);
+  ok('a warped loop that was started before its tempo was known takes it up by itself', soon.unknown === true && soon.v === 1 && Math.abs(soon.beat - 60 / 90) < 0.006, soon);
+  yes('(pads 11, 13 and 14 are put back)', await run(p, `SMP.set(11, 'warp', false); SMP.set(11, 'loop', false); await SMP.clearPad(13); await SMP.clearPad(14); TF.setBpm(120); return SMP._voices(11) === 0;`));
+
   yes('(pad 12 is left as a pad from before there were tempos)', await run(p, `await SMP.savePad(12, __clicks(100, 8, 44100), { name: 'old' }); await SMP.analyse(12); var q = SMP.state.pads[12]; q.bpm = q.beats = q.bpmBy = q.heard = null; SMP.save(); return true;`));
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');

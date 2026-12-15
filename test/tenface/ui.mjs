@@ -119,6 +119,22 @@ try {
   await p.tap('.tf-slot[data-i="2"]');
   ok('switching to slot C swaps in its own kit', (await p.ev(`document.querySelector('.tf-lbl[data-l="0"]').textContent`)) === 'RIM');
 
+  /* the SAMPLER's strip sets the tempo too, on a phone whose TRACKER tab was never opened */
+  await p.load();
+  ok('the saved state is there before the tab is opened', (await p.ev(`buInitialized === false && TF.state.bpm === 133 && TF.state.slots[0].lanes[0].steps[3] === 2`)) === true);
+  await p.ev(`TF.setBpm(141); 1`);
+  await sleep(450);
+  await p.load();
+  ok('a tempo set with the tab never opened is saved, and no pattern is lost', (await p.ev(`buInitialized === false && TF.state.bpm === 141 && TF.state.slots[0].lanes[0].steps[3] === 2 && TF.state.slots[2].lanes[1].steps[9] === 1`)) === true);
+  /* a phone that was a LINK slave still holds the master's patterns when the room has ended */
+  await p.ev(`TF.setSlotData(0, TF._.packSlot(TF._.defaults().slots[0])); TF.setBpm(88); 1`);
+  await sleep(450);
+  const kept = await p.ev(`(function(){ var s = JSON.parse(localStorage.getItem('ptf_')); return [TF.state.slots[0].lanes[0].steps[3], s.slots[0].lanes[0].steps[3], s.bpm].join(); })()`);
+  ok('patterns that came from a LINK master are never saved over the phone\'s own', kept === '0,2,88', kept);
+  await p.ev(`try{dismissLanding()}catch(e){}; switchTab('burst'); 1`);
+  ok('and opening TRACKER brings its own back', (await p.ev(`TF.state.slots[0].lanes[0].steps[3] === 2 && TF.state.bpm === 88 && document.getElementById('tfBpm').textContent === '88'`)) === true);
+  await sleep(400);                                              // opening it repaints, and a repaint saves
+
   await p.ev(`localStorage.setItem('ptf_', '{"slots":[null]}'); 1`);
   await p.load();
   await p.ev(`try{dismissLanding()}catch(e){}; switchTab('burst'); 1`);
