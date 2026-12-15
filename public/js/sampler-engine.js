@@ -32,11 +32,12 @@ var SMP = (function () {
   if (typeof smpBusVol === 'number') state.bus.vol = smpBusVol;   /* the mixer's fader may have moved before this file arrived */
   var buffers = [], revs = [], voices = [], litN = [], waking = [];
   var onsets = [];                            /* per pad: where its hits are, seconds into its buffer; null until that is known */
+  var slices = [];                            /* per pad: the pieces BEATS plays (SMPC.slices), from those hits; null until then */
   var missing = [];                           /* pads emptied at load: their audio was gone */
   var unread = [];                            /* pads whose audio could not be read this visit (storage refused) */
   var nodes = null, api;
   var heardCbs = [], changeCbs = [];
-  for (var i0 = 0; i0 < N; i0++) { buffers.push(null); revs.push(null); onsets.push(null); voices.push([]); litN.push(0); waking.push(0); }
+  for (var i0 = 0; i0 < N; i0++) { buffers.push(null); revs.push(null); onsets.push(null); slices.push(null); voices.push([]); litN.push(0); waking.push(0); }
 
   function fire(list, a, b) { for (var i = 0; i < list.length; i++) { try { list[i](a, b); } catch (e) {} } }
   function changed() { fire(changeCbs); }
@@ -71,14 +72,15 @@ var SMP = (function () {
       if (!revs[k]) makeRev(k);
     }
     if (missing.length) { missing.sort(function (a, b) { return a - b; }); save(); }
-    for (var h = 0; h < N; h++) if (buffers[h] && buffers.indexOf(buffers[h]) === h) hear(buffers[h]);
+    for (var h = 0; h < N; h++) if (buffers[h] && buffers.indexOf(buffers[h]) === h) hear(buffers[h]);   /* and how fast it goes, if nobody has asked yet */
     changed();
   });
 
   /* ── listening ──
-     Where a sound's hits are is worked out in a Worker (sampler-worker.js), one sound at a time, so
-     that only one copy is on its way at once. With no Worker to be had (a phone that has gone
-     offline since the page came) it is done here instead. */
+     Where a sound's hits are, and how fast it goes, is worked out in a Worker (sampler-worker.js),
+     one sound at a time, so that only one copy is on its way at once. With no Worker to be had (a
+     phone that has gone offline since the page came) the hits are found here instead, and the tempo
+     is left for the next visit. */
   var ear = null, asked = null, line = Promise.resolve();
   function monoOf(b) { var ch = []; for (var c = 0; c < b.numberOfChannels; c++) ch.push(b.getChannelData(c)); return SMPC.mono(ch); }
   function answer(r) { var a = asked; asked = null; if (a) a.done(r); }
@@ -86,7 +88,7 @@ var SMP = (function () {
     if (ear) { ear.terminate(); ear = null; }
     if (asked) answer({ onsets: SMPC.onsets(monoOf(asked.buffer), asked.buffer.sampleRate) });
   }
-  function study(buffer) {
+  function study(buffer, tempo) {
     return (line = line.then(function () {
       return new Promise(function (done) {
         asked = { buffer: buffer, done: done };
@@ -98,17 +100,58 @@ var SMP = (function () {
           }
           /* a mix of two channels is ours to give away; a single channel is the sound itself, and goes as a copy */
           var x = monoOf(buffer);
-          ear.postMessage({ x: x, sr: buffer.sampleRate }, buffer.numberOfChannels > 1 ? [x.buffer] : []);
+          ear.postMessage({ x: x, sr: buffer.sampleRate, tempo: !!tempo }, buffer.numberOfChannels > 1 ? [x.buffer] : []);
         } catch (e) { deaf(); }
       });
     }));
   }
-  /* The hits of a sound that is on a pad, for every pad that holds it by the time they are known. */
-  function hear(buffer) {
-    return study(buffer).then(function (r) {
-      for (var i = 0; i < N; i++) if (buffers[i] === buffer) onsets[i] = r.onsets;
+  /* The same for a sound that is on a pad, and for every pad that holds it by the time it is known.
+     Its tempo is asked for once, and kept with the pad: not on every visit, unless `again`. */
+  var hearing = [];
+  function hear(buffer, again) {
+    var h = hearing.filter(function (x) { return x.buffer === buffer; })[0];
+    if (h && (h.tempo || !again)) return h.done;
+    h = { buffer: buffer, tempo: !!again || state.pads.some(function (p, i) { return buffers[i] === buffer && p.bpmBy === null; }) };
+    hearing.push(h);
+    h.done = study(buffer, h.tempo).then(function (r) {
+      var judged = false;
+      hearing.splice(hearing.indexOf(h), 1);
+      for (var i = 0; i < N; i++) if (buffers[i] === buffer) {
+        onsets[i] = r.onsets;
+        if (r.analysis !== undefined && state.pads[i].bpmBy !== 'hand') { state.pads[i].heard = r.analysis; state.pads[i].bpmBy = 'auto'; judge(i); judged = true; }
+        carve(i);
+      }
+      if (judged) save();
       changed();
     });
+    return h.done;
+  }
+  function listening(pad) { return hearing.some(function (h) { return h.tempo && h.buffer === buffers[pad]; }); }
+  function analyse(pad) { return buffers[pad] ? hear(buffers[pad], true) : Promise.resolve(); }
+  /* ── the verdict ──
+     What a pad's tempo is, from what was heard and its length from S to E (SMPC.verdict). A tempo the
+     owner has set stays; only its beat count follows the length. The octave is chosen once, against
+     the master as it stands then: later it stays by the tempo the pad has. */
+  function master() { return typeof TF !== 'undefined' ? TF.state.bpm : 120; }
+  function judge(pad) {
+    var p = state.pads[pad], sp = span(buffers[pad], p), v;
+    if (p.bpmBy === 'hand') { p.beats = SMPC.beatsOf(sp.e - sp.s, p.bpm); return; }
+    if (p.bpmBy !== 'auto') return;                          /* nobody has listened yet: the answer will judge it */
+    v = SMPC.verdict({ dur: sp.e - sp.s, onsets: (onsets[pad] || []).filter(function (t) { return t >= sp.s && t < sp.e; }).length,
+                       meta: (p.meta && p.meta.bpm) || SMPC.nameBpm(p.name), analysis: p.heard, master: p.bpm || master() });
+    p.bpm = v.bpm; p.beats = v.beats;
+  }
+  function carve(pad) {
+    var b = buffers[pad], p = state.pads[pad], sp = b && span(b, p);
+    slices[pad] = b && onsets[pad] ? SMPC.slices(onsets[pad], sp.s, sp.e, p.bpm) : null;
+  }
+  /* The owner's own number (typed, halved or doubled): 20 to 999. */
+  function setBpm(pad, bpm) {
+    var p = state.pads[pad];
+    if (!buffers[pad] || !isFinite(+bpm) || !(+bpm > 0)) return;
+    p.bpm = Math.max(20, Math.min(999, +bpm)); p.bpmBy = 'hand';
+    judge(pad); carve(pad);
+    save(); changed();
   }
 
   /* S and E as the engine uses them: inside the sound, E after S. */
@@ -450,7 +493,7 @@ var SMP = (function () {
       silence(pad);
       p.id = id; p.name = String(meta.name || '').slice(0, 24); p.s = 0; p.e = buffer.duration; p.meta = m;
       state.pads[pad] = SMPC.normPad(p);
-      buffers[pad] = buffer; revs[pad] = null; onsets[pad] = null;
+      buffers[pad] = buffer; revs[pad] = null; onsets[pad] = null; slices[pad] = null;
       applyStrip(pad, true);                                  /* the new sound starts flat, not with the old pad's TONE and VOL */
       var k2 = unread.indexOf(pad); if (k2 >= 0) unread.splice(k2, 1);
       forget(old, pad);
@@ -463,7 +506,7 @@ var SMP = (function () {
   function clearPad(pad) {
     var old = state.pads[pad].id;
     silence(pad);
-    state.pads[pad] = SMPC.pad(); buffers[pad] = null; revs[pad] = null; onsets[pad] = null;
+    state.pads[pad] = SMPC.pad(); buffers[pad] = null; revs[pad] = null; onsets[pad] = null; slices[pad] = null;
     applyStrip(pad, true);
     save(); changed();
     return forget(old, pad);
@@ -473,7 +516,7 @@ var SMP = (function () {
     var old = state.pads[to].id;
     silence(to);
     state.pads[to] = SMPC.normPad(JSON.parse(JSON.stringify(state.pads[from])));
-    buffers[to] = buffers[from]; revs[to] = revs[from]; onsets[to] = onsets[from];
+    buffers[to] = buffers[from]; revs[to] = revs[from]; onsets[to] = onsets[from]; slices[to] = slices[from];
     applyStrip(to, true);
     save(); changed();
     return forget(old, to);
@@ -495,6 +538,7 @@ var SMP = (function () {
       if (mem() + SMPC.memBytes(Math.round((sp.e - sp.s) * b.sampleRate), b.numberOfChannels) > SMPC.LIM.mem) return { ok: false, why: 'mem' };
     }
     for (k in next) p[k] = next[k];
+    if (b && moved && onsets[pad]) { judge(pad); carve(pad); }
     if (!p.rev) revs[pad] = null;
     else if (b && (!revs[pad] || moved)) makeRev(pad);
     if (key === 'vol' || key === 'tone') applyStrip(pad);
@@ -660,7 +704,7 @@ var SMP = (function () {
     get state() { return state; },
     get _nodes() { return nodes; },
     buffers: buffers, ready: ready, missing: missing, unread: unread,
-    onsets: onsets, study: study,
+    onsets: onsets, slices: slices, study: study, analyse: analyse, listening: listening, setBpm: setBpm,
     play: play, release: release, stopAll: stopAll, audition: audition,
     savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus, setRatio: setRatio, ratioBuild: ratioBuild,
     save: save,

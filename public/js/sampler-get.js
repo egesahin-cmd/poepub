@@ -251,7 +251,9 @@ var SMPGET = (function () {
         if (!buffer.length) return refuse(SAY.empty);
         if (buffer.duration > SMPC.LIM.file) return refuse(SAY.tooLong);
         say('');
-        take(buffer, { name: String(file.name || '').replace(/\.[^.]*$/, '').slice(0, 12), src: 'file' });
+        var fm = { name: String(file.name || '').replace(/\.[^.]*$/, '').slice(0, 12), src: 'file' }, fb = SMPC.nameBpm(file.name);
+        if (fb) fm.bpm = fb;                                     /* from the whole name: the pad keeps only its first letters */
+        take(buffer, fm);
         return true;
       }, function () { return refuse(SAY.unread); });
     });
@@ -579,7 +581,8 @@ var SMPGET = (function () {
     fsStop(); dropTake();
     say('Getting the sound' + ELL);
     var meta = { src: 'freesound', name: r.name.replace(/\.[^.]*$/, '').slice(0, 12), author: r.author, licence: r.licence, url: r.url };
-    if (r.bpm) meta.bpm = r.bpm;
+    var bpm = SMPC.nameBpm(r.name) || r.bpm;                    /* what its maker wrote, before what Freesound's own ear made of it */
+    if (bpm) meta.bpm = bpm;
     var a = ask(r.preview, {}, T.useMs), p = a.then(function (res) {
       if (stale()) return false;
       if (!res || res.status !== 200 || !res.bytes) return refuse();

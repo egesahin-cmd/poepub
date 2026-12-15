@@ -22,7 +22,7 @@ var SMPC = (function () {
   function pad() {
     return { id: null, name: '', s: 0, e: 0, vol: 80, pitch: 0, fine: 0, tone: 0,
              hold: false, loop: false, rev: false, att: 0, dec: 100, bend: 0, bendT: 30,
-             warp: false, fit: 'tape', speed: 100, bpm: null, bpmBy: null, beats: null, meta: null };
+             warp: false, fit: 'tape', speed: 100, bpm: null, bpmBy: null, beats: null, heard: null, meta: null };
   }
   function defaults() {
     var s = { v: 1, sel: 0, page: 'wave', src: 'file', pads: [],
@@ -40,9 +40,10 @@ var SMPC = (function () {
   function str(v, max, d) { return typeof v === 'string' ? v.slice(0, max) : d; }
   function pick(v, list, d) { return list.indexOf(v) >= 0 ? v : d; }
   function obj(v) { return v && typeof v === 'object' ? v : {}; }
+  function isNum(v) { return typeof v === 'number' && isFinite(v); }
   function normPad(o) {
     o = obj(o);
-    var d = pad(), meta = null;
+    var d = pad(), meta = null, hd = obj(o.heard);
     if (o.meta && typeof o.meta === 'object') { try { meta = JSON.parse(JSON.stringify(o.meta)); } catch (e) { meta = null; } }
     return {
       id: typeof o.id === 'string' && o.id ? o.id.slice(0, 40) : null,
@@ -57,6 +58,7 @@ var SMPC = (function () {
       bpm: typeof o.bpm === 'number' && isFinite(o.bpm) ? Math.max(20, Math.min(999, o.bpm)) : null,
       bpmBy: pick(o.bpmBy, ['auto', 'hand'], null),
       beats: typeof o.beats === 'number' && isFinite(o.beats) ? int(o.beats, 1, 256, 1) : null,
+      heard: isNum(hd.bpm) && hd.bpm > 0 ? { bpm: hd.bpm, confidence: isNum(hd.confidence) ? hd.confidence : null } : null,
       meta: meta
     };
   }
@@ -254,6 +256,57 @@ var SMPC = (function () {
     return out;
   }
 
+  /* ── which tempo ──────────────────────────────────────────────────────────
+     Three votes: what the analyser heard, what the length would be at a whole number of beats, and
+     what the file says of itself. Biased toward "no tempo". The numbers are starting values. */
+  var T = {
+    minDur: 1.7,                      /* two beats at 70 bpm: shorter cannot show a repeat */
+    minOnsets: 4,
+    agree: 0.03, agreeBeats: 0.125,   /* two tempos agree within 3 %; a length is a whole count within 3 % and an eighth of a beat */
+    minConf: 0.5,
+    foldLo: 0.707, foldHi: 1.414,     /* master / pad bpm, for the octave */
+    hintLo: 0.75, hintHi: 1.5         /* outside this the halve or double key is pointed out */
+  };
+  function lengthVotes(sec) { return [1, 2, 4, 8, 16, 32, 64].map(function (n) { return { beats: n, bpm: 60 * n / sec }; }); }
+  /* The power-of-two multiple of bpm that is nearest the master's tempo. */
+  function fold(bpm, master) {
+    if (!isNum(bpm) || !(bpm > 0) || !(master > 0)) return null;
+    while (master / bpm >= T.foldHi) bpm *= 2;
+    while (master / bpm < T.foldLo) bpm /= 2;
+    return bpm;
+  }
+  /* 136 from 'amen 136bpm.wav'; null when the name says nothing believable. */
+  function nameBpm(name) {
+    var m = /(?:^|[^\d.])(\d{2,3}(?:\.\d+)?)[ _-]*bpm/i.exec(String(name == null ? '' : name)), v = m ? +m[1] : 0;
+    return v >= 40 && v <= 300 ? v : null;
+  }
+  function whole(n, count) { return count >= 1 && Math.abs(n - count) <= Math.min(T.agree * count, T.agreeBeats); }
+  /* How many beats long a sound is, when that is a whole number of them. */
+  function beatsOf(sec, bpm) {
+    var n = sec * bpm / 60, r = Math.round(n);
+    return bpm > 0 && whole(n, r) ? r : null;
+  }
+  /* The length vote a tempo falls in with, whatever octave it was heard in; null when the sound is no clean loop of it. */
+  function lengthAt(sec, bpm) {
+    var n = sec * bpm / 60, hit = lengthVotes(sec).filter(function (v) { return whole(n, v.beats); });
+    return hit.length ? hit[0] : null;
+  }
+  function sameTempo(a, b) {
+    var o = Math.log(a / b) / Math.LN2;
+    return Math.abs(Math.pow(2, o - Math.round(o)) - 1) <= T.agree;
+  }
+  function verdict(o) {
+    var a = o.analysis, len = null, bpm = null, by = null;
+    if (o.dur >= T.minDur && o.onsets >= T.minOnsets) {
+      if (a) len = lengthAt(o.dur, a.bpm);
+      if (len) { bpm = len.bpm; by = 'length'; }
+      else if (o.meta > 0 && ((a && sameTempo(o.meta, a.bpm)) || lengthAt(o.dur, o.meta))) { bpm = o.meta; by = 'meta'; }
+      else if (a && a.confidence >= T.minConf) { bpm = a.bpm; by = 'analysis'; }
+    }
+    bpm = fold(bpm, o.master);
+    return bpm ? { bpm: bpm, beats: beatsOf(o.dur, bpm), by: by } : { bpm: null, beats: null, by: null };
+  }
+
   /* The bus EQ: three fixed bands, each +-`range` dB. */
   var EQ = { lo: { type: 'lowshelf', f: 200 }, mid: { type: 'peaking', f: 1000, q: 0.7 }, hi: { type: 'highshelf', f: 4000 }, range: 12 };
 
@@ -369,6 +422,7 @@ var SMPC = (function () {
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     HIT: HIT, onsets: onsets, mono: mono, slices: slices,
+    T: T, lengthVotes: lengthVotes, fold: fold, nameBpm: nameBpm, beatsOf: beatsOf, verdict: verdict,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
     EQ: EQ, ratioFreqs: ratioFreqs,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav

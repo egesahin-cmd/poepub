@@ -188,3 +188,50 @@ test('trimPoints: with onsets S goes to the first hit, past a noisy room, but ne
   const u = C.trimPoints(w, sr, [2]); assert.ok(u.s < 0.2, String(u.s));
   assert.deepEqual(C.trimPoints(d, sr, []), C.trimPoints(d, sr));          // nothing found: by level, as before
 });
+
+/* ── time: which tempo ── */
+test('fold: one octave choice against the master', () => {
+  assert.equal(C.fold(184, 100), 92); assert.equal(C.fold(60, 120), 120); assert.equal(C.fold(92, 100), 92); assert.equal(C.fold(140, 100), 140); assert.equal(C.fold(150, 100), 75);
+  for (const b of [0, -3, NaN, Infinity, null]) assert.equal(C.fold(b, 120), null);       // never hangs on a senseless number
+  for (let b = 21; b < 900; b *= 1.07) for (const m of [40, 97, 240]) { const r = m / C.fold(b, m); assert.ok(r >= 0.707 && r < 1.414, b + ' against ' + m); }
+});
+test('nameBpm', () => {
+  assert.equal(C.nameBpm('amen 136bpm.wav'), 136); assert.equal(C.nameBpm('Loop_92.5 BPM'), 92.5); assert.equal(C.nameBpm('take 3'), null);
+  assert.equal(C.nameBpm('funk-104-bpm_A'), 104); assert.equal(C.nameBpm('20261136bpm'), null); assert.equal(C.nameBpm('12 bpm'), null); assert.equal(C.nameBpm(null), null);
+});
+test('lengthVotes and beatsOf: whole beats, and close means an eighth of a beat as well as 3 %', () => {
+  const v = C.lengthVotes(8 * 60 / 92); assert.deepEqual(v.map((x) => x.beats), [1, 2, 4, 8, 16, 32, 64]); assert.ok(Math.abs(v[3].bpm - 92) < 1e-9);
+  assert.equal(C.beatsOf(8 * 60 / 92, 92), 8); assert.equal(C.beatsOf(3 * 60 / 92, 92), 3); assert.equal(C.beatsOf(5.1, 97), null);
+  assert.equal(C.beatsOf(30.4 * 60 / 120, 120), null);                     // 1.3 % off 30 beats, and nearly half a beat
+  assert.equal(C.beatsOf(0.1, 120), null); assert.equal(C.beatsOf(4, null), null);
+});
+test('verdict: biased toward no tempo', () => {
+  const none = { bpm: null, beats: null, by: null };
+  assert.deepEqual(C.verdict({ dur: 1.2, onsets: 9, meta: null, analysis: { bpm: 120, confidence: 0.9 }, master: 120 }), none);        // shorter than 1.7 s
+  assert.deepEqual(C.verdict({ dur: 4, onsets: 3, meta: null, analysis: { bpm: 120, confidence: 0.9 }, master: 120 }), none);          // fewer than four onsets
+  assert.deepEqual(C.verdict({ dur: 4.3, onsets: 12, meta: null, analysis: null, master: 120 }), none);                               // nothing agrees
+  assert.deepEqual(C.verdict({ dur: 4.3, onsets: 12, meta: null, analysis: { bpm: 118, confidence: 0.2 }, master: 120 }), none);       // low confidence, not a clean loop
+  assert.deepEqual(C.verdict({ dur: 4.3, onsets: 12, meta: 101, analysis: { bpm: 118, confidence: 0.2 }, master: 120 }), none);        // a name that nothing else supports
+});
+test('verdict: agreement overrides', () => {
+  const loop = C.verdict({ dur: 8 * 60 / 92, onsets: 16, meta: null, analysis: { bpm: 91.2, confidence: 0.2 }, master: 100 });
+  assert.equal(loop.by, 'length'); assert.ok(Math.abs(loop.bpm - 92) < 1e-9); assert.equal(loop.beats, 8);
+  const half = C.verdict({ dur: 8 * 60 / 92, onsets: 16, meta: null, analysis: { bpm: 184, confidence: 0.9 }, master: 100 });
+  assert.ok(Math.abs(half.bpm - 92) < 1e-9);
+  const meta = C.verdict({ dur: 5.1, onsets: 10, meta: 97, analysis: { bpm: 96, confidence: 0.3 }, master: 120 });
+  assert.equal(meta.by, 'meta'); assert.equal(meta.bpm, 97); assert.equal(meta.beats, null);
+  const sure = C.verdict({ dur: 5.1, onsets: 10, meta: null, analysis: { bpm: 126, confidence: 0.8 }, master: 120 });
+  assert.equal(sure.by, 'analysis'); assert.equal(sure.bpm, 126);
+  const len = C.verdict({ dur: 4 * 60 / 97, onsets: 10, meta: 97, analysis: null, master: 120 });                                      // the name and the length, with nothing heard
+  assert.equal(len.by, 'meta'); assert.equal(len.bpm, 97); assert.equal(len.beats, 4);
+});
+test('verdict: a loose cut that only nearly fits keeps the tempo that was heard', () => {
+  const v = C.verdict({ dur: 62.8 * 60 / 126, onsets: 90, meta: null, analysis: { bpm: 126, confidence: 0.9 }, master: 120 });         // 1.9 % off 64 beats: more than a beat
+  assert.equal(v.by, 'analysis'); assert.equal(v.bpm, 126); assert.equal(v.beats, null);
+});
+test('normalize: what was heard is kept with the pad, or dropped when it makes no sense', () => {
+  const heard = (v) => C.normPad({ id: 'a', heard: v }).heard;
+  assert.deepEqual(heard({ bpm: 91.97, confidence: 0.8 }), { bpm: 91.97, confidence: 0.8 });
+  assert.deepEqual(heard({ bpm: 91.97, confidence: null }), { bpm: 91.97, confidence: null });
+  for (const v of [undefined, null, 5, {}, { bpm: 'x' }, { bpm: -1, confidence: 1 }]) assert.equal(heard(v), null);
+});

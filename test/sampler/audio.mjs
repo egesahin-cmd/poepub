@@ -249,9 +249,26 @@ try {
   ok('where the browser offers no recorder (plain http) the sheet says what is needed', hs === 'false|false|Recording needs the https address of this site|true|object', hs);
   ok('a take recorded while TRACKER runs remembers its tempo', await run(p, `TF.setBpm(97); TF.play(); await SMP.rec.start('all'); await new Promise(function(f){ setTimeout(f, 200); }); var r = await SMP.rec.stop(); TF.stop(); return r.meta.bpm;`) === 97);
   await p.ev(`SMPGET.close(); 1`);
+
+  /* ── which tempo: pad 10 a loop of eight beats at 120, pad 11 a tone, pad 12 the same loop cut loosely ── */
+  yes('a 120 bpm click loop is read as 120, 8 beats; the pad is playable meanwhile', await run(p, `TF.setBpm(120); await SMP.savePad(10, __clicks(120, 8, 44100), { name: 'clk' });
+    var early = !!SMP.buffers[10] && SMP.listening(10); await SMP.analyse(10); var q = SMP.state.pads[10]; return early && !SMP.listening(10) && Math.abs(q.bpm - 120) < 0.01 && q.beats === 8 && q.bpmBy === 'auto' && q.warp === false;`));
+  ok('its slices are cut at the hits and on its own sixteenths', await run(p, `return SMP.slices[10].length;`) === 32);
+  const mv = await run(p, `TF.setBpm(170); SMP.set(10, 'e', 2); var a = [SMP.state.pads[10].bpm, SMP.state.pads[10].beats, SMP.slices[10].length]; SMP.set(10, 'e', 3.2); var c = [SMP.state.pads[10].bpm, SMP.state.pads[10].beats];
+    TF.setBpm(120); SMP.set(10, 'e', 1); var b = SMP.state.pads[10].bpm; SMP.set(10, 'e', 4); return { a: a, b: b, c: c, back: [SMP.state.pads[10].bpm, SMP.state.pads[10].beats], analysed: SMP.listening(10) };`);
+  ok('moving E re-does the length vote and the beat count at once, and never the octave: the master has moved since', Math.abs(mv.a[0] - 120) < 0.01 && mv.a[1] === 4 && mv.a[2] === 16 && Math.abs(mv.c[0] - 120) < 0.1 && mv.c[1] === null && mv.analysed === false, mv);
+  ok('a piece too short to have a tempo has none, and has it back when it is long enough again', mv.b === null && Math.abs(mv.back[0] - 120) < 0.01 && mv.back[1] === 8, mv);
+  yes('a typed tempo is never overwritten; only its beat count follows the length', await run(p, `SMP.setBpm(10, 77); await SMP.analyse(10); var q = SMP.state.pads[10], a = q.bpm === 77 && q.bpmBy === 'hand' && q.beats === null; SMP.set(10, 'e', 4 * 60 / 77); a = a && q.bpm === 77 && q.beats === 4;
+    SMP.set(10, 'e', 4); SMP.setBpm(10, 240); a = a && q.bpm === 240 && q.beats === 16 && q.bpmBy === 'hand'; SMP.setBpm(10, NaN); return a && q.bpm === 240;`));
+  yes('a steady tone has no tempo', await run(p, `await SMP.savePad(11, __sine(3, 220, 44100), {}); await SMP.analyse(11); return SMP.state.pads[11].bpm === null && SMP.state.pads[11].bpmBy === 'auto' && SMP.slices[11].length === 1;`));
+  ok('the tempo in a file name counts when the length agrees', await run(p, `var f = __wavFile(__clicks(97, 4, 44100), 'a very long file name 97bpm.wav'); SMPGET.open(12); await SMPGET.fromFile(f); var m = SMPGET.takeMeta; SMPGET.close(); return [m.bpm, m.name.length <= 12].join();`) === '97,true');
+  yes('(pad 12 is left as a pad from before there were tempos)', await run(p, `await SMP.savePad(12, __clicks(100, 8, 44100), { name: 'old' }); await SMP.analyse(12); var q = SMP.state.pads[12]; q.bpm = q.beats = q.bpmBy = q.heard = null; SMP.save(); return true;`));
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');
-  yes('after a reload the hits of every saved pad are found again', await run(p, `await SMP.ready; return (await __till(function () { return !!SMP.onsets[10] && !!SMP.onsets[12]; })) && SMP.onsets[10].length === 8 && SMP.onsets[12].length === 4 && SMP.onsets[11] === null;`));
+  const rl = await run(p, `await SMP.ready; await __till(function () { return !!SMP.onsets[10] && !!SMP.onsets[12] && !SMP.listening(12); }); var q = SMP.state.pads;
+    return { n: [10, 11, 12].map(function (i) { return SMP.onsets[i] && SMP.onsets[i].length; }), s: [10, 11, 12].map(function (i) { return SMP.slices[i] && SMP.slices[i].length; }), none: SMP.onsets[13], hand: [q[10].bpm, q[10].bpmBy].join(), old: q[12].bpm, by: q[12].bpmBy }; `);
+  ok('after a reload the hits and slices of every saved pad are there again, and a typed tempo with them', rl.n[0] === 8 && rl.n[2] === 8 && rl.s[0] > 8 && rl.s[1] === 1 && rl.none === null && rl.hand === '240,hand', rl);
+  ok('a pad saved before there were tempos is listened to on the next visit', Math.abs(rl.old - 100) < 0.01 && rl.by === 'auto', rl);
   yes('a pad whose audio is gone is emptied and named', await run(p, `await SMP.ready; return SMP.missing.length === 1 && SMP.missing[0] === 0 && SMP.state.pads[0].id === null;`));
 
   ok('no page errors', off.errors.length + p.errors.length === 0, [off.errors, p.errors]);
