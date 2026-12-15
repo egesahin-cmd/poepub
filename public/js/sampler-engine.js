@@ -31,11 +31,12 @@ var SMP = (function () {
   var state = SMPS.loadState();
   if (typeof smpBusVol === 'number') state.bus.vol = smpBusVol;   /* the mixer's fader may have moved before this file arrived */
   var buffers = [], revs = [], voices = [], litN = [], waking = [];
+  var onsets = [];                            /* per pad: where its hits are, seconds into its buffer; null until that is known */
   var missing = [];                           /* pads emptied at load: their audio was gone */
   var unread = [];                            /* pads whose audio could not be read this visit (storage refused) */
   var nodes = null, api;
   var heardCbs = [], changeCbs = [];
-  for (var i0 = 0; i0 < N; i0++) { buffers.push(null); revs.push(null); voices.push([]); litN.push(0); waking.push(0); }
+  for (var i0 = 0; i0 < N; i0++) { buffers.push(null); revs.push(null); onsets.push(null); voices.push([]); litN.push(0); waking.push(0); }
 
   function fire(list, a, b) { for (var i = 0; i < list.length; i++) { try { list[i](a, b); } catch (e) {} } }
   function changed() { fire(changeCbs); }
@@ -70,8 +71,45 @@ var SMP = (function () {
       if (!revs[k]) makeRev(k);
     }
     if (missing.length) { missing.sort(function (a, b) { return a - b; }); save(); }
+    for (var h = 0; h < N; h++) if (buffers[h] && buffers.indexOf(buffers[h]) === h) hear(buffers[h]);
     changed();
   });
+
+  /* ── listening ──
+     Where a sound's hits are is worked out in a Worker (sampler-worker.js), one sound at a time, so
+     that only one copy is on its way at once. With no Worker to be had (a phone that has gone
+     offline since the page came) it is done here instead. */
+  var ear = null, asked = null, line = Promise.resolve();
+  function monoOf(b) { var ch = []; for (var c = 0; c < b.numberOfChannels; c++) ch.push(b.getChannelData(c)); return SMPC.mono(ch); }
+  function answer(r) { var a = asked; asked = null; if (a) a.done(r); }
+  function deaf() {
+    if (ear) { ear.terminate(); ear = null; }
+    if (asked) answer({ onsets: SMPC.onsets(monoOf(asked.buffer), asked.buffer.sampleRate) });
+  }
+  function study(buffer) {
+    return (line = line.then(function () {
+      return new Promise(function (done) {
+        asked = { buffer: buffer, done: done };
+        try {
+          if (!ear) {
+            ear = new Worker('js/sampler-worker.js');
+            ear.onmessage = function (e) { answer(e.data); };
+            ear.onerror = function (e) { e.preventDefault(); deaf(); };
+          }
+          /* a mix of two channels is ours to give away; a single channel is the sound itself, and goes as a copy */
+          var x = monoOf(buffer);
+          ear.postMessage({ x: x, sr: buffer.sampleRate }, buffer.numberOfChannels > 1 ? [x.buffer] : []);
+        } catch (e) { deaf(); }
+      });
+    }));
+  }
+  /* The hits of a sound that is on a pad, for every pad that holds it by the time they are known. */
+  function hear(buffer) {
+    return study(buffer).then(function (r) {
+      for (var i = 0; i < N; i++) if (buffers[i] === buffer) onsets[i] = r.onsets;
+      changed();
+    });
+  }
 
   /* S and E as the engine uses them: inside the sound, E after S. */
   function span(buf, p) {
@@ -412,19 +450,20 @@ var SMP = (function () {
       silence(pad);
       p.id = id; p.name = String(meta.name || '').slice(0, 24); p.s = 0; p.e = buffer.duration; p.meta = m;
       state.pads[pad] = SMPC.normPad(p);
-      buffers[pad] = buffer; revs[pad] = null;
+      buffers[pad] = buffer; revs[pad] = null; onsets[pad] = null;
       applyStrip(pad, true);                                  /* the new sound starts flat, not with the old pad's TONE and VOL */
       var k2 = unread.indexOf(pad); if (k2 >= 0) unread.splice(k2, 1);
       forget(old, pad);
       SMPS.persist();
       save(); changed();
+      hear(buffer);
       return { ok: true };
     }, function () { return { ok: false, why: 'store' }; });
   }
   function clearPad(pad) {
     var old = state.pads[pad].id;
     silence(pad);
-    state.pads[pad] = SMPC.pad(); buffers[pad] = null; revs[pad] = null;
+    state.pads[pad] = SMPC.pad(); buffers[pad] = null; revs[pad] = null; onsets[pad] = null;
     applyStrip(pad, true);
     save(); changed();
     return forget(old, pad);
@@ -434,7 +473,7 @@ var SMP = (function () {
     var old = state.pads[to].id;
     silence(to);
     state.pads[to] = SMPC.normPad(JSON.parse(JSON.stringify(state.pads[from])));
-    buffers[to] = buffers[from]; revs[to] = revs[from];
+    buffers[to] = buffers[from]; revs[to] = revs[from]; onsets[to] = onsets[from];
     applyStrip(to, true);
     save(); changed();
     return forget(old, to);
@@ -621,6 +660,7 @@ var SMP = (function () {
     get state() { return state; },
     get _nodes() { return nodes; },
     buffers: buffers, ready: ready, missing: missing, unread: unread,
+    onsets: onsets, study: study,
     play: play, release: release, stopAll: stopAll, audition: audition,
     savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus, setRatio: setRatio, ratioBuild: ratioBuild,
     save: save,

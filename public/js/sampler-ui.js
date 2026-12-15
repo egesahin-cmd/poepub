@@ -89,7 +89,7 @@ var SMPUI = (function () {
         }
         g.stroke();
       }
-      g.globalAlpha = 0.8; g.lineWidth = 1; g.beginPath();   /* where hits begin (from Task 16 on) */
+      g.globalAlpha = 0.8; g.lineWidth = 1; g.beginPath();   /* where hits begin */
       (opt.onsets || []).forEach(function (t) { var ox = x(t); if (ox > xs + 1 && ox < xe - 1) { g.moveTo(ox, 0); g.lineTo(ox, 5); } });
       g.stroke();
       g.globalAlpha = 1; g.lineWidth = 1.5; g.beginPath();
@@ -304,10 +304,13 @@ var SMPUI = (function () {
       el.tools.appendChild(zoom);
       add(el.foot, left, right);
       function foot(s, e) { left.textContent = secs(e - s); right.textContent = clock(s) + ' to ' + clock(e); }
-      var w = wave(el.body, { buffer: buf, s: p.s, e: p.e, oninput: foot, onchange: function (which, t) { SMP.set(pad, which, t); } });
+      var hits = SMP.onsets[pad], w = wave(el.body, { buffer: buf, s: p.s, e: p.e, onsets: hits, oninput: foot, onchange: function (which, t) { SMP.set(pad, which, t); } });
       zoom.addEventListener('click', function () { w.zoom(!w.zoomed); zoom.classList.toggle('on', w.zoomed); });
       foot(p.s, p.e);
-      return { update: function (q) { w.set(q.s, q.e); foot(q.s, q.e); }, destroy: w.destroy };
+      return { update: function (q) {
+        w.set(q.s, q.e); foot(q.s, q.e);
+        if (SMP.onsets[pad] !== hits) { hits = SMP.onsets[pad]; w.setOnsets(hits); }   /* they arrive a moment after the sound */
+      }, destroy: w.destroy };
     },
     pad: knobPage('pad', [
       { key: 'vol', name: 'VOL', min: 0, max: 100, fmt: String },

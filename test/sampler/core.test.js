@@ -113,3 +113,78 @@ test('linkId: the phone and the server agree on what a YouTube link is', () => {
   for (const u of links) assert.equal(C.linkId(u), S.videoId(u), String(u));
   assert.equal(C.linkId('https://youtu.be/aqz-KE-bpKQ?t=1m5s'), 'aqz-KE-bpKQ');
 });
+
+/* ── time: onsets and slices ── */
+/* one 2 ms decaying click on every beat, as a mono array */
+function clicks(bpm, beats, sr) {
+  const per = 60 / bpm, d = new Float32Array(Math.round(beats * per * sr)), n = Math.round(0.002 * sr);
+  for (let k = 0; k < beats; k++) { const at = Math.round(k * per * sr); for (let i = 0; i < n && at + i < d.length; i++) d[at + i] = 0.9 * (1 - i / n) * (i % 2 ? -1 : 1); }
+  return d;
+}
+function sine(sec, hz, sr, g = 0.5) { const d = new Float32Array(Math.round(sec * sr)); for (let i = 0; i < d.length; i++) d[i] = g * Math.sin(2 * Math.PI * hz * i / sr); return d; }
+/* the same noise every run */
+function noise(sec, sr, g) { const d = new Float32Array(Math.round(sec * sr)); let x = 12345; for (let i = 0; i < d.length; i++) { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; d[i] = (x / 2147483648 - 1) * g; } return d; }
+/* a struck sound at t: a burst of noise over a ringing low tone, gone after `ring` seconds */
+function strike(d, sr, t, g, ring = 0.25) {
+  const at = Math.round(t * sr); let x = 777;
+  for (let i = 0; i < ring * 4 * sr && at + i < d.length; i++) { x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    d[at + i] += g * (Math.exp(-i / (0.02 * sr)) * (x / 2147483648 - 1) * 0.6 + Math.exp(-i / (ring * sr)) * Math.sin(2 * Math.PI * 90 * i / sr)); }
+}
+
+test('onsets: found on clicks, absent on silence, at most one on a steady tone', () => {
+  const o = C.onsets(clicks(120, 8, 44100), 44100);
+  assert.equal(o.length, 8); o.forEach((t, i) => assert.ok(Math.abs(t - i * 0.5) < 0.012, 'onset ' + i + ' at ' + t));
+  assert.equal(C.onsets(new Float32Array(44100), 44100).length, 0);
+  assert.ok(C.onsets(sine(2, 220, 44100), 44100).length <= 1);
+});
+
+test('onsets: an onset is just before its hit, never after it, over noise and ringing tails, at any sample rate', () => {
+  const at = [0.31, 0.502, 0.75, 1.125, 1.24, 1.6, 1.98];
+  for (const sr of [8000, 44100, 48000, 96000]) {
+    const d = noise(2.4, sr, 0.004); at.forEach((t, k) => strike(d, sr, t, k % 2 ? 0.25 : 0.7));
+    const o = C.onsets(d, sr).filter((t) => t > 0.05);                     // the noise itself may begin with one
+    assert.equal(o.length, at.length, sr + ': ' + o.map((t) => t.toFixed(3)).join());
+    o.forEach((t, i) => assert.ok(t <= at[i] + 0.0005 && t > at[i] - 0.006, sr + ': hit at ' + at[i] + ' read at ' + t));
+  }
+});
+
+test('onsets: nothing to find in steady noise, in an empty sound or in one shorter than a window', () => {
+  assert.ok(C.onsets(noise(4, 48000, 0.3), 48000).length <= 1);
+  assert.deepEqual(C.onsets(new Float32Array(0), 48000), []);
+  assert.deepEqual(C.onsets(new Float32Array(10), 48000), []);
+  const o = C.onsets(clicks(120, 1, 48000).subarray(0, 400), 48000); assert.equal(o.length, 1); assert.ok(o[0] < 0.006);
+});
+
+test('slices: one per hit; a long gap is cut on the sixteenth grid; a single hit is one slice', () => {
+  const a = C.slices([0, 0.5, 1, 1.5], 0, 2, 120);
+  assert.equal(a[0].t, 0); assert.ok(a.every((x) => x.dur <= 0.25 + 1e-9)); assert.equal(a.length, 16);
+  const b = C.slices([0, 0.5, 1, 1.5], 0, 2, null); assert.equal(b.length, 4); assert.ok(Math.abs(b[1].t - 0.5) < 1e-9 && Math.abs(b[3].dur - 0.5) < 1e-9);
+  assert.deepEqual(C.slices([0.01], 0, 1, null), [{ t: 0, dur: 1 }]);
+  assert.deepEqual(C.slices([], 0, 1, 90), [{ t: 0, dur: 1 }]);
+});
+
+test('slices: they cover S to E exactly, from S, whatever lies outside; no slivers', () => {
+  const on = [0.1, 0.4, 0.405, 0.9, 1.3, 1.995, 2.5];
+  for (const bpm of [null, 92, 170]) {
+    const a = C.slices(on, 0.35, 2, bpm); let t = 0;
+    a.forEach((x) => { assert.ok(Math.abs(x.t - t) < 1e-9); assert.ok(x.dur >= 0.02, bpm + ': ' + x.dur); t = x.t + x.dur; });
+    assert.ok(Math.abs(t - 1.65) < 1e-9);
+  }
+  const b = C.slices(on, 0.35, 2, null).map((x) => +x.t.toFixed(3));
+  assert.deepEqual(b, [0, 0.05, 0.55, 0.95]);                              // 0.405 is the same hit as 0.4; 1.995 has no room before E
+  assert.deepEqual(C.slices([0.7], 0, 1, 120), [{ t: 0, dur: 1 }]);        // one hit, wherever it sits, is a one-shot
+});
+
+test('mono: the mix of the channels; one channel is handed back as it is', () => {
+  const l = Float32Array.of(0.5, 0, -1), r = Float32Array.of(0.5, 1, 1);
+  assert.equal(C.mono([l]), l); assert.deepEqual(Array.from(C.mono([l, r])), [0.5, 0.5, 0]);
+});
+
+test('trimPoints: with onsets S goes to the first hit, past a noisy room, but never past a sound that swells in', () => {
+  const sr = 48000, d = noise(3, sr, 0.006); strike(d, sr, 1.5, 0.7); strike(d, sr, 2, 0.7);
+  assert.equal(C.trimPoints(d, sr).s, 0);                                  // by level alone the room noise is already sound
+  const t = C.trimPoints(d, sr, C.onsets(d, sr)); assert.ok(t.s <= 1.5 - 0.004 && t.s > 1.5 - 0.013, String(t.s)); assert.ok(t.e > 2.2);
+  const w = sine(3, 220, sr); for (let i = 0; i < w.length; i++) w[i] *= Math.min(1, i / (1.5 * sr)); strike(w, sr, 2, 0.5);
+  const u = C.trimPoints(w, sr, [2]); assert.ok(u.s < 0.2, String(u.s));
+  assert.deepEqual(C.trimPoints(d, sr, []), C.trimPoints(d, sr));          // nothing found: by level, as before
+});

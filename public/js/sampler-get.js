@@ -135,10 +135,14 @@ var SMPGET = (function () {
   function take(buffer, meta) {
     if (!el) return;
     dropTake();
-    var data = buffer.getChannelData(0), tp = SMPC.trimPoints(data, buffer.sampleRate);
-    if (!(tp.e - tp.s >= 0.01)) tp = { s: 0, e: buffer.duration };
-    /* a cut asked for as 30 s comes back a few hundredths longer (the encoder pads it): that hair is not the user's to trim */
-    if (tp.e - tp.s > SMPC.LIM.pad && tp.e - tp.s <= SMPC.LIM.pad + 0.25) tp.e = tp.s + SMPC.LIM.pad;
+    function trim(onsets) {
+      var r = SMPC.trimPoints(buffer.getChannelData(0), buffer.sampleRate, onsets);
+      if (!(r.e - r.s >= 0.01)) r = { s: 0, e: buffer.duration };
+      /* a cut asked for as 30 s comes back a few hundredths longer (the encoder pads it): that hair is not the user's to trim */
+      if (r.e - r.s > SMPC.LIM.pad && r.e - r.s <= SMPC.LIM.pad + 0.25) r.e = r.s + SMPC.LIM.pad;
+      return r;
+    }
+    var tp = trim(null);
     var screen = h('div', 'smp-screen'), body = h('div', 'smp-body'), foot = h('div', 'smp-sfoot'), left = h('span'), right = h('span');
     var play = h('button', 'smp-key smp-take-play'), zoom = h('button', 'smp-key smp-take-zoom', 'ZOOM');
     var saveKey = h('button', 'smp-key solid smp-take-save'), done = h('button', 'smp-key smp-take-done', 'DONE');
@@ -146,8 +150,8 @@ var SMPGET = (function () {
       add(screen, body, add(foot, left, right)),
       add(h('div', 'smp-get-row'), play, zoom, h('span', 'smp-sp'), saveKey, done)));
     function footer(s, e) { left.textContent = secs(e - s) + ' s selected'; right.textContent = clock(s) + ' to ' + clock(e); }
-    var t = { buffer: buffer, meta: meta || {}, saveKey: saveKey, stop: null, wave: null };
-    t.wave = SMPUI.wave(body, { buffer: buffer, s: tp.s, e: tp.e, oninput: footer });
+    var t = { buffer: buffer, meta: meta || {}, saveKey: saveKey, stop: null, wave: null, onsets: null, moved: false };
+    t.wave = SMPUI.wave(body, { buffer: buffer, s: tp.s, e: tp.e, oninput: function (s, e) { t.moved = true; footer(s, e); } });
     function idle() { t.stop = null; play.textContent = String.fromCharCode(0x25B6) + ' PLAY'; play.classList.remove('on'); }
     idle(); footer(tp.s, tp.e);
     play.addEventListener('click', function () {
@@ -160,6 +164,14 @@ var SMPGET = (function () {
     done.addEventListener('click', close);
     tk = t;
     title();
+    /* Its hits are known a moment later. S then goes to the first of them, unless a handle has been moved by hand. */
+    SMP.study(buffer).then(function (r) {
+      if (tk !== t) return;
+      t.onsets = r.onsets; t.wave.setOnsets(r.onsets);
+      if (t.moved) return;
+      var b = trim(r.onsets);
+      t.wave.set(b.s, b.e); footer(t.wave.s, t.wave.e);
+    });
   }
 
   /* S..E of the take as a sound of its own, at the take's sample rate. */
@@ -690,6 +702,7 @@ var SMPGET = (function () {
     get target() { return target; },
     get msg() { return msg; },
     get takeBuffer() { return tk ? tk.buffer : null; },
-    get takeMeta() { return tk ? tk.meta : null; }
+    get takeMeta() { return tk ? tk.meta : null; },
+    get takeOnsets() { return tk ? tk.onsets : null; }
   };
 })();

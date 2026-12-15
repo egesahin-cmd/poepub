@@ -67,5 +67,15 @@ window.__rms = function (node, ms) {
     })();
   });
 };
+/* wait until f() is true, 4 s at most */
+window.__till = async function (f) { for (var i = 0; i < 160 && !f(); i++) await __w(25); return !!f(); };
+/* lead seconds of a quiet room (hiss at -44 dB), then those clicks with the hiss under them */
+window.__room = function (lead, bpm, beats, sr) {
+  var a = __clicks(bpm, beats, sr).getChannelData(0), n0 = Math.round(lead * sr), b = new AudioBuffer({ length: n0 + a.length, numberOfChannels: 1, sampleRate: sr }), d = b.getChannelData(0), x = 1;
+  for (var i = 0; i < d.length; i++) { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; d[i] = (x / 2147483648 - 1) * 0.006 + (i < n0 ? 0 : a[i - n0]); }
+  return b;
+};
+/* when a buffer first gets loud, in seconds */
+window.__loud = function (b) { var d = b.getChannelData(0); for (var i = 0; i < d.length; i++) if (Math.abs(d[i]) > 0.4) return i / b.sampleRate; return -1; };
 window.__w = function (ms) { return new Promise(function (f) { setTimeout(f, ms); }); };
 1`;

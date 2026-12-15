@@ -119,14 +119,139 @@ var SMPC = (function () {
     return i;
   }
   /* Where the sound is: s a little before the first sample over -50 dBFS, e a
-     little after the last. Marker positions only: nothing is cut. */
-  var TRIM = { level: Math.pow(10, -50 / 20), pad: 0.005 };
-  function trimPoints(data, sr) {
-    var n = data.length, first = -1, last = -1, i;
-    for (i = 0; i < n; i++) if (Math.abs(data[i]) > TRIM.level) { first = i; break; }
+     little after the last. With `onsets` (seconds, from onsets() below) s goes past a noisy room, to
+     where the sound first reaches a twentieth of its peak, and from there back to the start of the
+     hit that took it there; a sound that swells in has no such hit. Marker positions only: nothing
+     is cut. */
+  var TRIM = { level: Math.pow(10, -50 / 20), part: 0.05, back: 0.05, pad: 0.005 };
+  function trimPoints(data, sr, onsets) {
+    var n = data.length, first = -1, last = -1, i, v, top = 0, lvl = TRIM.level;
+    if (onsets && onsets.length) {
+      for (i = 0; i < n; i++) { v = Math.abs(data[i]); if (v > top) top = v; }
+      lvl = Math.max(lvl, top * TRIM.part);
+    }
+    for (i = 0; i < n; i++) if (Math.abs(data[i]) > lvl) { first = i; break; }
     if (first < 0) return { s: 0, e: n / sr };
     for (i = n - 1; i >= first; i--) if (Math.abs(data[i]) > TRIM.level) { last = i; break; }
-    return { s: Math.max(0, first / sr - TRIM.pad), e: Math.min(n / sr, (last + 1) / sr + TRIM.pad) };
+    var loud = first / sr, s = loud;
+    (onsets || []).forEach(function (t) { if (t <= loud && loud - t < TRIM.back) s = t; });
+    return { s: Math.max(0, s - TRIM.pad), e: Math.min(n / sr, (last + 1) / sr + TRIM.pad) };
+  }
+
+  /* ── hits ─────────────────────────────────────────────────────────────────
+     Where the attacks of a sound are. A frame is reduced to log-spaced bands; how much they grew
+     since the frame before, averaged over the bands, is how much new sound there is. A hit is a
+     frame that stands out from its neighbours (first pass, 10 ms steps). A second pass over that
+     spot, short window and 1 ms steps, finds where the hit begins, so that a slice starts with its
+     attack and never a little way into it. A frame's time is its middle. */
+  var HIT = {
+    fps: 100, win: 0.0213,                 /* first pass: frames a second, window in seconds (rounded to a power of two) */
+    fineStep: 0.001, fineWin: 0.0053,      /* second pass */
+    back: 0.018, ahead: 0.016,             /* where it looks, around the frame */
+    lo: 30, hi: 16000, perOct: 8,          /* the bands */
+    gain: 1000,                            /* level = log10(1 + gain * share of the peak): about 60 dB count */
+    over: 0.0625, mean: 10, near: 3,       /* a hit: this much over the mean of +-mean frames, the largest of +-near */
+    keep: 0.2,                             /* the hit begins where its growth was still this share of the steepest */
+    gap: 0.02                              /* hits closer than this are one */
+  };
+  /* Band levels of two frames at once (one complex FFT carries two real frames). */
+  function bandReader(x, sr, sec, top) {
+    var N = 1 << Math.max(3, Math.round(Math.log(sec * sr) / Math.LN2)), H = N / 2, i, k, b, r;
+    var win = new Float64Array(N), re = new Float64Array(N), im = new Float64Array(N), rev = new Uint16Array(N);
+    var cos = new Float64Array(H), sin = new Float64Array(H), edge = [], bits = Math.round(Math.log(N) / Math.LN2);
+    for (i = 0; i < N; i++) {
+      win[i] = (1 - Math.cos(2 * Math.PI * i / N)) * 2 / (N * top);
+      for (r = 0, k = 0; k < bits; k++) if (i & (1 << k)) r |= 1 << (bits - 1 - k);
+      rev[i] = r;
+    }
+    for (i = 0; i < H; i++) { cos[i] = Math.cos(2 * Math.PI * i / N); sin[i] = -Math.sin(2 * Math.PI * i / N); }
+    for (var f = HIT.lo; f < Math.min(HIT.hi, sr / 2); f *= Math.pow(2, 1 / HIT.perOct)) {
+      b = Math.min(H, Math.max(1, Math.round(f * N / sr)));
+      if (edge[edge.length - 1] !== b) edge.push(b);
+    }
+    var B = edge.length - 1;
+    return { bands: B, half: H, read: function (c1, c2, L1, L2) {
+      var n = x.length, p, q, len, st, a, j, xr, xi;
+      for (i = 0; i < N; i++) { p = c1 - H + i; q = c2 - H + i; r = rev[i]; re[r] = p >= 0 && p < n ? x[p] * win[i] : 0; im[r] = q >= 0 && q < n ? x[q] * win[i] : 0; }
+      for (len = 1; len < N; len *= 2) for (st = H / len, i = 0; i < N; i += len * 2) for (k = 0, j = 0; k < len; k++, j += st) {
+        a = i + k; b = a + len;
+        xr = re[b] * cos[j] - im[b] * sin[j]; xi = re[b] * sin[j] + im[b] * cos[j];
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+      }
+      for (b = 0; b < B; b++) {
+        var s1 = 0, s2 = 0, w = edge[b + 1] - edge[b];
+        for (i = edge[b]; i < edge[b + 1]; i++) {
+          var r1 = re[i], i1 = im[i], r2 = re[N - i], i2 = im[N - i];
+          s1 += Math.sqrt((r1 + r2) * (r1 + r2) + (i1 - i2) * (i1 - i2)); s2 += Math.sqrt((i1 + i2) * (i1 + i2) + (r2 - r1) * (r2 - r1));
+        }
+        L1[b] = Math.log(1 + HIT.gain * s1 / w) / Math.LN10; L2[b] = Math.log(1 + HIT.gain * s2 / w) / Math.LN10;
+      }
+    } };
+  }
+  /* How much each of `count` frames grew over the one before it, from silence. A band is compared with
+     its neighbours too, so a tone that only wobbles in pitch is not new sound. */
+  function growth(rd, at, step, count) {
+    var out = new Float32Array(count), P = new Float64Array(rd.bands), A = new Float64Array(rd.bands), C = new Float64Array(rd.bands), B = rd.bands;
+    function grew(now, was) {
+      for (var s = 0, b = 0; b < B; b++) {
+        var m = was[b]; if (b && was[b - 1] > m) m = was[b - 1]; if (b + 1 < B && was[b + 1] > m) m = was[b + 1];
+        if (now[b] > m) s += now[b] - m;
+      }
+      return B > 0 ? s / B : 0;
+    }
+    for (var k = 0; k < count; k += 2) {
+      rd.read(at + k * step, at + (k + 1) * step, A, C);
+      out[k] = grew(A, P); if (k + 1 < count) out[k + 1] = grew(C, A);
+      var t = P; P = C; C = t;
+    }
+    return out;
+  }
+  /* The hits of a mono sound, in seconds, ascending. Each is at its attack or up to 3 ms before it. */
+  function onsets(x, sr) {
+    var n = x.length, top = 0, out = [], i, k, v;
+    for (i = 0; i < n; i++) { v = Math.abs(x[i]); if (v > top) top = v; }
+    if (!(top > 1e-5)) return out;
+    var rd = bandReader(x, sr, HIT.win, top), fine = bandReader(x, sr, HIT.fineWin, top);
+    /* no frame hangs over the end: a sound cut off there would read as a click */
+    var hop = Math.max(1, Math.round(sr / HIT.fps)), F = Math.max(1, Math.floor((n - rd.half) / hop) + 1), g = growth(rd, 0, hop, F);
+    var h = Math.max(1, Math.round(sr * HIT.fineStep)), lead = Math.ceil(HIT.back * sr / h), span = lead + Math.ceil(HIT.ahead * sr / h) + 1;
+    for (k = 0; k < F; k++) {
+      var sum = 0, most = true;                             /* past either end there is silence: the mean is always over the full width */
+      for (i = Math.max(0, k - HIT.mean); i <= Math.min(F - 1, k + HIT.mean); i++) {
+        sum += g[i];
+        if (Math.abs(i - k) <= HIT.near && (g[i] > g[k] || (g[i] === g[k] && i < k))) { most = false; break; }
+      }
+      if (!most || g[k] < sum / (2 * HIT.mean + 1) + HIT.over) continue;
+      /* frame 0 of the fine pass has nothing before it to have grown from, so it is never the answer */
+      var from = k * hop - lead * h, f = growth(fine, from, h, span), at = 0, best = 0;
+      for (i = 1; i < span; i++) if (from + i * h >= 0 && from + i * h <= Math.max(0, n - fine.half) && f[i] > best) { best = f[i]; at = i; }
+      while (at > 1 && f[at - 1] > HIT.keep * best) at--;
+      v = Math.max(0, from + at * h) / sr;
+      if (!out.length || v - out[out.length - 1] >= HIT.gap) out.push(v);
+    }
+    return out;
+  }
+  /* The mix of a sound's channels (a single channel is handed back as it is). */
+  function mono(chans) {
+    if (chans.length < 2) return chans[0];
+    var n = chans[0].length, out = new Float32Array(n), c, i, d;
+    for (c = 0; c < chans.length; c++) for (d = chans[c], i = 0; i < n; i++) out[i] += d[i] / chans.length;
+    return out;
+  }
+  /* The pieces BEATS plays: [{t, dur}], t in seconds from s, covering s..e without a hole. They begin at
+     the hits; with a tempo, anything longer than an eighth note is also cut every sixteenth. A sound
+     with a single hit stays whole: it is a one-shot, and warp must not touch it. */
+  function slices(hits, s, e, bpm) {
+    var len = e - s, cut = [0], out = [], i, k;
+    var inside = hits.map(function (t) { return t - s; }).filter(function (t) { return t > -HIT.gap && t < len - HIT.gap; });
+    if (inside.length < 2) return [{ t: 0, dur: len }];
+    inside.forEach(function (t) { if (t - cut[cut.length - 1] >= HIT.gap) cut.push(t); });
+    for (i = 0; i < cut.length; i++) {
+      var a = cut[i], b = i + 1 < cut.length ? cut[i + 1] : len, st = bpm ? 15 / bpm : 0, at = [a];
+      if (bpm && b - a > 2 * st + 1e-6) for (k = 1; a + k * st < b - HIT.gap; k++) at.push(a + k * st);
+      for (k = 0; k < at.length; k++) out.push({ t: at[k], dur: (k + 1 < at.length ? at[k + 1] : b) - at[k] });
+    }
+    return out;
   }
 
   /* The bus EQ: three fixed bands, each +-`range` dB. */
@@ -243,6 +368,7 @@ var SMPC = (function () {
     linkId: linkId, linkStart: linkStart, fmtTime: fmtTime, parseTime: parseTime,
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
+    HIT: HIT, onsets: onsets, mono: mono, slices: slices,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
     EQ: EQ, ratioFreqs: ratioFreqs,
     toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav

@@ -124,6 +124,23 @@ try {
     odd.textMsg === 'Could not read this file. Use MP4, M4A, MP3 or WAV' && odd.movMsg === odd.textMsg && odd.noTake === true && odd.sheet === true, odd);
   ok('8 kHz and 96 kHz files keep their length, stereo stays stereo', odd.k8 === true && odd.k96 === true && Math.abs(odd.k8dur - 1) < 0.002 && Math.abs(odd.k96dur - 1) < 0.002 && odd.st === true && odd.stCh === 2, odd);
 
+  /* where the hits are: ticks on the take and on the WAVE page, and S on the first hit past a noisy room */
+  const ticks = `function ticks(box) { var cv = box.querySelector('canvas'), k = cv.width / box.clientWidth, d = cv.getContext('2d').getImageData(0, Math.round(1.5 * k), cv.width, 1).data, n = 0, on = false;
+    for (var i = Math.round(4 * k); i < cv.width - 4 * k; i++) { var ink = d[i * 4 + 3] > 60; if (ink && !on) n++; on = ink; } return n; }`;
+  const ht = await run(p, `${ticks} SMPGET.open(4); await SMPGET.fromFile(__wavFile(__room(1, 120, 4, 44100), 'room.wav')); var o = { heard: await __till(function () { return !!SMPGET.takeOnsets; }) };
+    o.n = SMPGET.takeOnsets && SMPGET.takeOnsets.filter(function (t) { return t > 0.5; }).length; o.onTake = ticks(document.querySelector('.smp-take .smp-wave'));
+    document.querySelector('.smp-take-save').click(); await __till(function () { return !!SMP.buffers[4]; }); o.lead = SMP.buffers[4] ? __loud(SMP.buffers[4]) : null; SMPGET.close();
+    SMPUI.select(4); SMPUI.page('wave'); o.pad = await __till(function () { return !!SMP.onsets[4]; }); await __w(60); o.np = SMP.onsets[4] && SMP.onsets[4].length; o.onWave = ticks(document.querySelector('.smp-screen .smp-wave')); return o;`);
+  /* on the take S stands in the middle of the picture, so its own line is counted with the three ticks after it */
+  ok('a take shows where its hits are, and S goes past the noisy room to just before the first', ht.heard === true && ht.n === 4 && ht.onTake === 4 && ht.lead > 0.004 && ht.lead < 0.012, ht);
+  ok('the saved pad has them too, drawn on the WAVE page', ht.pad === true && ht.np === 4 && ht.onWave === 3, ht);
+  const hm = await run(p, `SMPGET.open(5); await SMPGET.fromFile(__wavFile(__room(1, 120, 4, 44100), 'room.wav')); var box = document.querySelector('.smp-take .smp-wave'), r = box.getBoundingClientRect(), y = r.top + 30;
+    function pe(t, x) { box.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y })); }
+    var early = !SMPGET.takeOnsets; pe('pointerdown', r.left + 4); pe('pointermove', r.left + 4 + r.width * 0.1); pe('pointerup', r.left + 4 + r.width * 0.1);
+    var foot = document.querySelector('.smp-take .smp-sfoot').textContent; await __till(function () { return !!SMPGET.takeOnsets; }); await __w(50);
+    var o = { early: early, foot: foot, after: document.querySelector('.smp-take .smp-sfoot').textContent, heard: !!SMPGET.takeOnsets }; SMPGET.close(); await SMP.clearPad(4); SMPUI.select(0); return o;`);
+  ok('a handle moved before the hits are known stays where the hand put it', hm.early === true && hm.heard === true && /^2\.7\d s selected0:00\.3/.test(hm.foot) && hm.after === hm.foot, hm);
+
   /* ── PAD and ENV pages, the mode keys, the ··· menu (pad 01 holds 'hum', 2 s; pad 04 holds 'dbl') ── */
   const names = await p.ev(`(function(){ SMPUI.select(0); var o = {}; ['pad', 'env'].forEach(function (pg) { SMPUI.page(pg);
     o[pg] = [].slice.call(document.querySelectorAll('.smp-screen .smk .fxk-top')).map(function(e){ return e.textContent; }).join(); o[pg + 'On'] = document.querySelector('.smp-pg.on').dataset.p; });

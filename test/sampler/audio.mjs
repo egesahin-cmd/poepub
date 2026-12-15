@@ -34,6 +34,14 @@ try {
 
   /* ── the engine: one-shot voices, save and load ── */
   yes('boot loads pads without touching the audio context', await run(p, `await SMP.ready; return !AC;`));
+  /* hits are found in a Worker. The first listen of all is made to fail, as it would on a phone that has gone offline. */
+  const hk = await run(p, `var W = window.Worker, o = {}; window.Worker = function () { return new W('js/nothing-here.js'); };
+    await SMP.savePad(10, __clicks(120, 8, 44100), { name: 'clk' }); o.early = SMP.onsets[10]; o.deaf = await __till(function () { return !!SMP.onsets[10]; }); o.n = SMP.onsets[10] && SMP.onsets[10].length; window.Worker = W;
+    var st = __clicks(120, 4, 44100), two = new AudioBuffer({ length: st.length, numberOfChannels: 2, sampleRate: 44100 }); two.getChannelData(1).set(st.getChannelData(0));
+    await SMP.savePad(11, two, { name: 'right' }); SMP.copyPad(11, 12); o.worker = await __till(function () { return !!SMP.onsets[11]; }); o.right = SMP.onsets[11] && SMP.onsets[11].map(function (t) { return Math.round(t * 10) / 10; }).join();
+    o.copy = SMP.onsets[12] === SMP.onsets[11]; o.whole = two.getChannelData(1).length === two.length && Math.abs(two.getChannelData(1)[0] - 0.9) < 1e-6; await SMP.clearPad(11); o.clear = SMP.onsets[11] === null && !!SMP.onsets[12]; return o;`);
+  ok('a saved pad is playable before its hits are known; without the Worker they are found all the same', hk.early === null && hk.deaf === true && hk.n === 8, hk);
+  ok('the Worker hears both channels, a copy shares what was heard, and the sound itself is left alone', hk.worker === true && hk.right === '0,0.5,1,1.5' && hk.copy === true && hk.whole === true && hk.clear === true, hk);
   const sv = await run(p, `var r = await SMP.savePad(0, __sine(1, 440, 48000), { name: 'sine', src: 'file' }); return { ok: r.ok, cold: !AC };`);
   ok('saving a pad needs no audio context either', sv.ok === true && sv.cold === true, sv);
   /* A browser starts audio only after a real touch. Opening the tab is that touch, as it is on a phone. */
@@ -243,6 +251,7 @@ try {
   await p.ev(`SMPGET.close(); 1`);
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');
+  yes('after a reload the hits of every saved pad are found again', await run(p, `await SMP.ready; return (await __till(function () { return !!SMP.onsets[10] && !!SMP.onsets[12]; })) && SMP.onsets[10].length === 8 && SMP.onsets[12].length === 4 && SMP.onsets[11] === null;`));
   yes('a pad whose audio is gone is emptied and named', await run(p, `await SMP.ready; return SMP.missing.length === 1 && SMP.missing[0] === 0 && SMP.state.pads[0].id === null;`));
 
   ok('no page errors', off.errors.length + p.errors.length === 0, [off.errors, p.errors]);
