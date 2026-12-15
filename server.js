@@ -15,6 +15,7 @@ const io = new Server(server, {
 
 app.use(express.static(path.join(__dirname, 'public')));
 require('./link-server').attach(io, app);
+require('./sampler-server').attach(app);
 
 const rooms = {};
 const MAX_ROOM_SIZE = 35;
