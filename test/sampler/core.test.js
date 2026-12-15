@@ -88,3 +88,28 @@ test('ratioFreqs: fund x ratio x 2^oct, spread pins band 1, out of range is capp
   const e = C.ratioFreqs([1, 2, 3], 10, 0, 0); assert.deepEqual(e.ok.slice(0, 4), [false, true, true, false]); assert.equal(e.freq[0], 20);   // 10 Hz is under the floor; a short list leaves the rest muted
   const f = C.ratioFreqs(r, 49, -1, -0.2); assert.equal(f.freq[0], 24.5); assert.ok(f.freq[1] < 49);
 });
+
+test('link times', () => {
+  assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ?t=1m5s'), 65); assert.equal(C.linkStart('https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=65'), 65);
+  assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ?t=1h2m3s'), 3723); assert.equal(C.linkStart('https://youtube.com/embed/aqz-KE-bpKQ?start=40'), 40);
+  assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ'), 0); assert.equal(C.linkStart('not a link'), 0);
+  assert.equal(C.fmtTime(65), '1:05'); assert.equal(C.fmtTime(3723), '62:03'); assert.equal(C.parseTime('1:05'), 65); assert.equal(C.parseTime('90'), 90); assert.equal(C.parseTime('x'), null);
+});
+
+test('link times: the other ways a link and a hand write a time', () => {
+  assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ?t=65s'), 65); assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ?t=2m'), 120);
+  assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ#t=65'), 65); assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ?t=abc'), 0);
+  assert.equal(C.linkStart('https://youtu.be/aqz-KE-bpKQ?t=999999999'), 86400); assert.equal(C.linkStart(null), 0);
+  assert.equal(C.fmtTime(4.2), '0:04'); assert.equal(C.fmtTime(0), '0:00'); assert.equal(C.fmtTime(NaN), '0:00'); assert.equal(C.fmtTime(-3), '0:00');
+  assert.equal(C.parseTime('1:02:03'), 3723); assert.equal(C.parseTime(' 0:30 '), 30); assert.equal(C.parseTime(''), null);
+  assert.equal(C.parseTime('-5'), null); assert.equal(C.parseTime('1:2:3:4'), null); assert.equal(C.parseTime('1.5'), null);
+});
+
+test('linkId: the phone and the server agree on what a YouTube link is', () => {
+  const S = require('../../sampler-server');
+  const links = ['https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=65', 'https://youtu.be/aqz-KE-bpKQ?t=1m5s', 'https://m.youtube.com/shorts/aqz-KE-bpKQ', 'https://youtube.com/live/aqz-KE-bpKQ',
+    'https://music.youtube.com/embed/aqz-KE-bpKQ', '  https://youtu.be/aqz-KE-bpKQ  ', 'http://youtu.be/aqz-KE-bpKQ', 'https://evil.example/watch?v=aqz-KE-bpKQ', 'https://youtu.be/short',
+    'https://www.youtube.com/playlist?list=x', 'https://vimeo.com/1', 'nonsense', '', null, 12];
+  for (const u of links) assert.equal(C.linkId(u), S.videoId(u), String(u));
+  assert.equal(C.linkId('https://youtu.be/aqz-KE-bpKQ?t=1m5s'), 'aqz-KE-bpKQ');
+});

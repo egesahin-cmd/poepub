@@ -1,9 +1,9 @@
 /* ═══════════════════════════════════════════════════════════════════════════
    SAMPLER, getting a sound: the GET sheet, the take, and the sources MIC,
-   INSIDE (the instrument's own sound, recorded while it is played) and FILE.
+   INSIDE (the instrument's own sound, recorded while it is played), LINK (a cut
+   of a YouTube video, fetched by this app's server), FREESOUND and FILE.
 
-   Every source (the mic, the app's own output, a file, later a link, Freesound)
-   ends the same way: it hands over one decoded sound, the TAKE. The take is
+   Every source ends the same way: it hands over one decoded sound, the TAKE. The take is
    shown on a blue screen with S and E handles; SAVE copies S..E onto the target
    pad. The take stays open after a save and aims at the next empty pad, so one
    fetch can fill several pads.
@@ -29,8 +29,22 @@ var SMPGET = (function () {
     micBlocked: 'The microphone is blocked for this site',
     micNone: 'No microphone was found',
     micHttps: 'The microphone needs the https address of this site',
-    micFail: 'The microphone could not be opened'
+    micFail: 'The microphone could not be opened',
+    notYt: 'That link is not a YouTube video',
+    from: 'FROM is a time, like 1:05',
+    key: 'Type the server key first',
+    badKey: 'Wrong key',
+    silent: 'No answer from the server',
+    odd: 'The server sent something unexpected',
+    badAudio: 'Could not read what the server sent',
+    noQuery: 'Type something to search for',
+    none: 'Nothing found',
+    noPreview: 'Could not play this preview',
+    fsGet: 'Could not get this sound',
+    paste: 'Paste was not allowed. Hold the field and choose Paste'
   };
+  var T = { fetchMs: 130000, searchMs: 20000, useMs: 30000 };   /* how long each kind of request may take; the server gives a fetch 120 s */
+  var ELL = String.fromCharCode(0x2026);
   var sources = [];
   var target = -1, msg = '', el = null;
   var tk = null;            /* the open take: { buffer, meta, wave, stop } */
@@ -43,7 +57,8 @@ var SMPGET = (function () {
   function clock(sec) { var m = Math.floor(sec / 60), r = sec - m * 60; return m + ':' + (r < 10 ? '0' : '') + r.toFixed(2); }
   function secs(sec) { return sec < 10 ? sec.toFixed(2) : sec.toFixed(1); }
 
-  function say(text) { msg = text || ''; if (el) el.note.textContent = msg; }
+  /* One plain line under the source; `raw` is the server's own reason, in small type under it. */
+  function say(text, raw) { msg = text || ''; if (el) { el.note.textContent = msg; el.raw.textContent = raw ? String(raw).slice(0, 600) : ''; } }
 
   /* ═══ sources ═══ */
   function addSource(key, label, build) {
@@ -57,6 +72,8 @@ var SMPGET = (function () {
     if (!s || !el) return;
     if (SMP.state.src !== s.key) { SMP.state.src = s.key; SMP.save(); }
     [].forEach.call(el.srcs.children, function (b) { b.classList.toggle('on', b.dataset.k === s.key); });
+    fsStop();
+    el.src.className = 'smp-get-src';
     el.src.textContent = '';
     s.build(el.src);
   }
@@ -71,14 +88,16 @@ var SMPGET = (function () {
     el.srcs = h('div', 'smp-get-srcs');
     sources.forEach(function (s) {
       var b = h('button', '', s.label); b.dataset.k = s.key;
-      b.addEventListener('click', function () { if (micOn()) return; say(''); showSource(s.key); });   /* a running MIC take is not left behind unseen */
+      b.addEventListener('click', function () { if (micOn() || net.run) return; say(''); showSource(s.key); });   /* a running MIC take, or a fetch, is not left behind unseen */
       el.srcs.appendChild(b);
     });
     el.src = h('div', 'smp-get-src');
     el.note = h('div', 'smp-get-note');
+    el.raw = h('div', 'smp-get-raw');
     el.take = h('div', 'smp-take-slot');
-    el.sheet = add(h('div', 'smp-get'), add(h('div', 'smp-get-head'), el.title, el.x), el.srcs, el.src, el.note, el.take);
+    el.sheet = add(h('div', 'smp-get'), add(h('div', 'smp-get-head'), el.title, el.x), el.srcs, el.src, el.note, el.raw, el.take);
     add(root, el.shade, el.sheet);
+    askInfo();
     el.x.addEventListener('click', close);
     /* a touch beside the sheet must not reach the pads under it, and must not close it either:
        a take is easy to lose and slow to get back */
@@ -99,6 +118,7 @@ var SMPGET = (function () {
   function close() {
     job++;
     if (micOn() || mic.asking) { mic.drop = true; mic.asking = false; if (micOn()) SMP.rec.stop(); }   /* closed while recording: nothing is kept */
+    netStop();                                                 /* closed while fetching: the answer is not waited for */
     dropTake();
     if (el) { el.shade.remove(); el.sheet.remove(); el = null; }
     target = -1; msg = ''; saving = false;
@@ -326,6 +346,326 @@ var SMPGET = (function () {
     if (micOn() && !mic.raf) mic.raf = requestAnimationFrame(micMeter);
   });
 
+  /* ═══ the server: LINK and FREESOUND ═══
+     Both ask this app's own server (sampler-server.js), which needs a key. The key is typed once
+     in the sheet, kept on this phone as psm_key and sent in the x-key header; a refusal forgets
+     it, so it is asked for again. What the server can do is asked once each time the sheet opens
+     (GET /smp/info, no key needed); a part it lacks is shown dim, with the reason. */
+  var info = null, infoN = 0;                    /* the last answer on this page: the first guess for the next opening */
+  var net = { run: null, stop: null };           /* one fetch or one download at a time */
+  var typedKey = '';
+  function field(cls, hint) {
+    var i = h('input', 'smp-in ' + cls);
+    i.type = 'text'; i.placeholder = hint; i.spellcheck = false;
+    i.setAttribute('autocomplete', 'off'); i.setAttribute('autocapitalize', 'off'); i.setAttribute('autocorrect', 'off');
+    return i;
+  }
+  /* One request, with a time limit. Resolves { status, json } or { status, bytes }, or null when
+     no answer came in time (or none at all). `.stop()` gives up at once. */
+  function ask(url, opts, ms) {
+    var stop, p = new Promise(function (done) {
+      var ctl = typeof AbortController === 'function' ? new AbortController() : null, over = false, timer = 0;
+      function end(v) { if (over) return; over = true; clearTimeout(timer); done(v); }
+      stop = function () { end(null); if (ctl) try { ctl.abort(); } catch (e) {} };
+      timer = setTimeout(stop, ms);
+      if (ctl) opts.signal = ctl.signal;
+      var req;
+      try { req = fetch(url, opts); } catch (e) { end(null); return; }
+      req.then(function (res) {
+        var json = /json/i.test(res.headers.get('content-type') || '');
+        return (json ? res.json() : res.arrayBuffer()).then(function (body) { end(json ? { status: res.status, json: body } : { status: res.status, bytes: body }); });
+      }).then(null, function () { end(null); });
+    });
+    p.stop = stop;
+    return p;
+  }
+  function netStop() {
+    var s = net.stop, f = fsq.stop;
+    net.run = net.stop = null; fsq.run = fsq.stop = null;
+    if (s) s();
+    if (f) f();
+    fsStop();
+  }
+  function busyPaint() {
+    if (!el) return;
+    var on = !!net.run, go = el.src.querySelector('.smp-link-go');
+    el.srcs.classList.toggle('busy', on || micOn() || mic.asking);
+    if (go) go.disabled = on;
+    [].forEach.call(el.src.querySelectorAll('.smp-fs-use'), function (b) { b.disabled = on; });
+  }
+
+  function lacks(key) {                          /* why this source cannot work on this server, or '' */
+    if (!info) return '';
+    var why = info.none ? '' : !info.key ? 'no key is set'
+      : key === 'link' ? (!info.ytdlp ? 'the fetcher is not installed' : !info.ffmpeg ? 'ffmpeg is missing' : null)
+      : (!info.freesound ? 'no Freesound key is set' : null);
+    return why == null ? '' : 'Not set up on the server' + (why ? ': ' + why : '');
+  }
+  function infoPaint() {
+    if (!el) return;
+    [].forEach.call(el.srcs.children, function (b) { if (b.dataset.k === 'link' || b.dataset.k === 'freesound') b.classList.toggle('off', !!lacks(b.dataset.k)); });
+    var cur = SMP.state.src;
+    /* redraw the open source only when the answer changes what it may show: typing is never wiped by it */
+    if ((cur === 'link' || cur === 'freesound') && !!lacks(cur) !== !!el.src.querySelector('.smp-get-off')) showSource(cur);
+  }
+  function askInfo() {
+    var mine = ++infoN;
+    infoPaint();
+    var req;
+    try { req = fetch('/smp/info'); } catch (e) { return; }
+    req.then(function (res) { return res.ok ? res.json() : { none: true }; }).then(function (j) {
+      if (mine !== infoN || !el || !j || typeof j !== 'object') return;
+      info = j; infoPaint();
+    }, function () {});                           /* no answer: nothing is known, so nothing is dimmed */
+  }
+  function offLine(host, why) { add(host, h('div', 'smp-get-off', why)); }
+
+  function storedKey() { try { return localStorage.getItem('psm_key') || ''; } catch (e) { return ''; } }
+  function theKey() { return storedKey() || typedKey.trim(); }
+  function keyPaint() {                           /* the key is asked for only while this phone has none */
+    var slot = el && el.src.querySelector('.smp-keyslot');
+    if (!slot) return;
+    if (storedKey()) { slot.textContent = ''; return; }
+    if (slot.firstChild) return;
+    var inp = field('smp-key-in', 'asked once, kept on this phone');
+    inp.value = typedKey;
+    inp.addEventListener('input', function () { typedKey = inp.value; });
+    add(slot, add(h('div', 'smp-get-row'), h('span', 'smp-get-lab', 'SERVER KEY'), inp));
+  }
+  function keyWorked(key, status) {
+    if (!(status === 200 || (info && info.key)) || storedKey() === key) return;
+    try { localStorage.setItem('psm_key', key); } catch (e) { return; }
+    typedKey = ''; keyPaint();
+  }
+  function keyRefused(a) {
+    try { localStorage.removeItem('psm_key'); } catch (e) {}
+    keyPaint();
+    say((a.json && a.json.error) || SAY.badKey);
+  }
+
+  /* ═══ LINK ═══
+     Paste a YouTube link, say where to start and how long, FETCH. The server cuts that piece and
+     sends it back; it can take a minute, so a counter runs and the other sources wait. */
+  var lk = { url: '', from: '', dur: 30 };
+  function linkFetch() {
+    if (net.run) return net.run;
+    var u = el && el.src.querySelector('.smp-link-url'), f = el && el.src.querySelector('.smp-link-from');
+    if (!u || !f || target < 0) return Promise.resolve(false);
+    var id = SMPC.linkId(u.value), start = f.value.trim() ? SMPC.parseTime(f.value) : 0, key = theKey();
+    if (!id) { say(SAY.notYt); return Promise.resolve(false); }
+    if (start == null) { say(SAY.from); return Promise.resolve(false); }
+    if (!key) { say(SAY.key); return Promise.resolve(false); }
+    var mine = ++job, t0 = Date.now(), dur = lk.dur;
+    function stale() { return mine !== job || !el; }
+    function refuse(line, raw) { if (!stale()) say(line, raw); return false; }
+    function tick() { if (!stale()) say('Fetching' + ELL + ' ' + Math.floor((Date.now() - t0) / 1000) + ' s'); }
+    dropTake();
+    tick();
+    var timer = setInterval(tick, 500);
+    var a = ask('/smp/yt', { method: 'POST', headers: { 'content-type': 'application/json', 'x-key': key }, body: JSON.stringify({ url: 'https://youtu.be/' + id, start: start, dur: dur }) }, T.fetchMs);
+    var p = a.then(function (r) {
+      clearInterval(timer);
+      if (stale()) return false;
+      if (!r) return refuse(SAY.silent);
+      if (r.status === 403) { keyRefused(r); return false; }
+      keyWorked(key, r.status);
+      if (r.status !== 200 || !r.bytes) return refuse((r.json && r.json.error) || SAY.odd, r.json && r.json.raw);
+      return decode(r.bytes).then(function (buffer) {
+        if (stale()) return false;
+        if (!buffer.length) return refuse(SAY.badAudio);
+        say('');
+        take(buffer, { src: 'link', name: 'yt ' + id.slice(0, 5), url: 'https://youtu.be/' + id + (start ? '?t=' + start : '') });
+        return true;
+      }, function () { return refuse(SAY.badAudio); });
+    }).then(function (ok) {
+      if (net.run === p) net.run = net.stop = null;
+      busyPaint();
+      return ok;
+    });
+    net.run = p; net.stop = a.stop;
+    busyPaint();
+    return p;
+  }
+  addSource('link', 'LINK', function (host) {
+    var why = lacks('link');
+    if (why) { offLine(host, why); return; }
+    var url = field('smp-link-url', 'paste a YouTube link'), from = field('smp-link-from', '0:00');
+    var durs = h('div', 'smp-link-for'), go = h('button', 'smp-key solid smp-link-go', 'FETCH'), top = h('div', 'smp-get-row');
+    url.inputMode = 'url'; url.value = lk.url; from.value = lk.from; from.inputMode = 'numeric';
+    function typed() {
+      lk.url = url.value;
+      if (SMPC.linkId(url.value)) from.value = lk.from = SMPC.fmtTime(SMPC.linkStart(url.value));   /* the link's own t= is where to start */
+    }
+    url.addEventListener('input', typed);
+    url.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { url.blur(); linkFetch(); } });
+    from.addEventListener('input', function () { lk.from = from.value; });
+    [30, 60, 90].forEach(function (d) {
+      var b = h('button', 'smp-key' + (d === lk.dur ? ' on' : ''), String(d));
+      b.addEventListener('click', function () { lk.dur = d; [].forEach.call(durs.children, function (x) { x.classList.toggle('on', x === b); }); });
+      durs.appendChild(b);
+    });
+    go.addEventListener('click', linkFetch);
+    add(top, url);
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      var paste = h('button', 'smp-key smp-link-paste', 'PASTE');
+      paste.addEventListener('click', function () {
+        navigator.clipboard.readText().then(function (t) { url.value = String(t || '').trim().slice(0, 300); typed(); say(''); }, function () { say(SAY.paste); });
+      });
+      add(top, paste);
+    }
+    add(host, h('div', 'smp-keyslot'), top,
+      add(h('div', 'smp-get-row'), h('span', 'smp-get-lab', 'FROM'), from, h('span', 'smp-get-lab', 'FOR'), durs, h('span', 'smp-get-lab', 's'), h('span', 'smp-sp'), go));
+    keyPaint(); busyPaint();
+  });
+
+  /* ═══ FREESOUND ═══
+     Search, tap a row to hear its preview, USE to make a take of it. The preview plays through an
+     audio element straight from Freesound; USE downloads that same preview and decodes it, and the
+     take remembers who made the sound and under which licence. */
+  var fsq = { q: '', page: 0, next: false, rows: [], run: null, stop: null };
+  var fsAudio = null, fsOn = -1;
+  function fsRow(i) { return el ? el.src.querySelector('.smp-fs-row[data-i="' + i + '"]') : null; }
+  function fsMark(i, on) {
+    var r = fsRow(i);
+    if (!r) return;
+    r.classList.toggle('on', on);
+    r.firstChild.textContent = String.fromCharCode(on ? 0x25A0 : 0x25B6);
+  }
+  function fsStop() {
+    var was = fsOn;
+    fsOn = -1;
+    if (fsAudio) { try { fsAudio.pause(); } catch (e) {} }
+    if (was >= 0) fsMark(was, false);
+  }
+  function fsPlay(i) {
+    var r = fsq.rows[i];
+    if (!r) return;
+    if (fsOn === i) { fsStop(); return; }
+    fsStop();
+    if (!fsAudio) {
+      fsAudio = new Audio();
+      fsAudio.preload = 'none';
+      fsAudio.addEventListener('ended', fsStop);
+      fsAudio.addEventListener('error', function () { if (fsOn >= 0) { fsStop(); say(SAY.noPreview); } });
+    }
+    say('');
+    fsOn = i; fsMark(i, true);
+    fsAudio.src = r.preview;
+    var pl;
+    try { pl = fsAudio.play(); } catch (e) { fsStop(); say(SAY.noPreview); return; }
+    if (pl && pl.then) pl.then(null, function () { if (fsOn === i) { fsStop(); say(SAY.noPreview); } });
+  }
+  function fsUse(i) {
+    var r = fsq.rows[i];
+    if (net.run) return net.run;
+    if (!el || !r || target < 0) return Promise.resolve(false);
+    var mine = ++job;
+    function stale() { return mine !== job || !el; }
+    function refuse() { if (!stale()) say(SAY.fsGet); return false; }
+    fsStop(); dropTake();
+    say('Getting the sound' + ELL);
+    var meta = { src: 'freesound', name: r.name.replace(/\.[^.]*$/, '').slice(0, 12), author: r.author, licence: r.licence, url: r.url };
+    if (r.bpm) meta.bpm = r.bpm;
+    var a = ask(r.preview, {}, T.useMs), p = a.then(function (res) {
+      if (stale()) return false;
+      if (!res || res.status !== 200 || !res.bytes) return refuse();
+      return decode(res.bytes).then(function (buffer) {
+        if (stale()) return false;
+        if (!buffer.length) return refuse();
+        say('');
+        take(buffer, meta);
+        return true;
+      }, refuse);
+    }).then(function (ok) {
+      if (net.run === p) net.run = net.stop = null;
+      busyPaint();
+      return ok;
+    });
+    net.run = p; net.stop = a.stop;
+    busyPaint();
+    return p;
+  }
+  /* What the server sent, as this sheet shows it: text is cut to size and a link is kept only if it is https. */
+  function fsTidy(x) {
+    x = x || {};
+    function txt(v, n) { return String(v == null ? '' : v).slice(0, n); }
+    function https(v) { v = txt(v, 300); return v.indexOf('https://') === 0 ? v : ''; }
+    return { name: txt(x.name, 80), author: txt(x.author, 40), licence: txt(x.licence, 40), dur: +x.dur > 0 ? +x.dur : 0, preview: txt(x.preview, 300), url: https(x.url), bpm: +x.bpm > 0 ? Math.round(+x.bpm) : null };
+  }
+  function fsPaint() {
+    var list = el && el.src.querySelector('.smp-fs-list'), go = el && el.src.querySelector('.smp-fs-go');
+    if (!list) return;
+    var top = list.scrollTop;
+    go.disabled = !!fsq.run;
+    list.textContent = '';
+    fsq.rows.forEach(function (r, i) {
+      var row = h('div', 'smp-fs-row' + (i === fsOn ? ' on' : '')), use = h('button', 'smp-key smp-fs-use', 'USE');
+      row.dataset.i = i;
+      add(row, h('span', 'smp-fs-pl', String.fromCharCode(i === fsOn ? 0x25A0 : 0x25B6)),
+        add(h('div', 'smp-fs-txt'), h('span', 'smp-fs-name', r.name),
+          add(h('span', 'smp-fs-by'), h('b', '', SMPC.fmtTime(r.dur)), h('b', '', r.licence), h('i', '', r.author))),
+        use);
+      row.addEventListener('click', function () { fsPlay(i); });
+      use.addEventListener('click', function (ev) { ev.stopPropagation(); fsUse(i); });
+      list.appendChild(row);
+    });
+    if (fsq.next) {
+      var more = h('button', 'smp-key smp-fs-more', 'MORE');
+      more.disabled = !!fsq.run;
+      more.addEventListener('click', function () { fsSearch(fsq.q, fsq.page + 1); });
+      list.appendChild(more);
+    }
+    list.scrollTop = top;
+    busyPaint();
+  }
+  function fsSearch(q, page) {
+    if (fsq.run) return fsq.run;
+    if (!el) return Promise.resolve(false);
+    q = String(q == null ? '' : q).trim().slice(0, 100);
+    page = page > 1 ? Math.floor(page) : 1;
+    var key = theKey(), box = el.src.querySelector('.smp-fs-q');
+    if (!q) { say(SAY.noQuery); return Promise.resolve(false); }
+    if (!key) { say(SAY.key); return Promise.resolve(false); }
+    if (box && page === 1) box.value = q;
+    fsStop();
+    say('Searching' + ELL);
+    var a = ask('/smp/fs?q=' + encodeURIComponent(q) + '&page=' + page, { headers: { 'x-key': key } }, T.searchMs);
+    var p = a.then(function (r) {
+      if (fsq.run !== p) return false;                         /* the sheet was closed meanwhile */
+      fsq.run = fsq.stop = null;
+      if (!el) return false;
+      var ok = false;
+      if (!r) say(SAY.silent);
+      else if (r.status === 403) keyRefused(r);
+      else {
+        keyWorked(key, r.status);
+        if (r.status !== 200 || !r.json || !Array.isArray(r.json.results)) say((r.json && r.json.error) || SAY.odd, r.json && r.json.raw);
+        else {
+          ok = true;
+          fsq.q = q; fsq.page = page; fsq.next = !!r.json.next;
+          fsq.rows = (page > 1 ? fsq.rows : []).concat(r.json.results.map(fsTidy).filter(function (x) { return x.preview; }));
+          say(fsq.rows.length ? '' : SAY.none);
+        }
+      }
+      fsPaint();
+      return ok;
+    });
+    fsq.run = p; fsq.stop = a.stop;
+    fsPaint();
+    return p;
+  }
+  addSource('freesound', 'FREESOUND', function (host) {
+    var why = lacks('freesound');
+    if (why) { offLine(host, why); return; }
+    var q = field('smp-fs-q', 'search Freesound'), go = h('button', 'smp-key solid smp-fs-go', 'SEARCH');
+    host.classList.add('smp-fs-host');
+    q.value = fsq.q; q.setAttribute('enterkeyhint', 'search');
+    q.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { q.blur(); fsSearch(q.value, 1); } });
+    go.addEventListener('click', function () { fsSearch(q.value, 1); });
+    add(host, h('div', 'smp-keyslot'), add(h('div', 'smp-get-row'), q, go), h('div', 'smp-fs-list'));
+    keyPaint(); fsPaint();
+  });
+
   addSource('file', 'FILE', function (host) {
     var input = h('input'), pick = h('label', 'smp-key smp-get-pick', 'CHOOSE A FILE');
     input.type = 'file'; input.accept = 'audio/*,video/mp4,.m4a,.mp4,.wav,.mp3';
@@ -340,6 +680,10 @@ var SMPGET = (function () {
   return {
     open: open, close: close, take: take, fromFile: fromFile, addSource: addSource, say: say,
     mic: { start: micStart, stop: micStop, get stream() { return mic.stream; } },
+    T: T,
+    link: { fetch: linkFetch },
+    fs: { search: fsSearch, use: fsUse, get audio() { return fsAudio; }, get rows() { return fsq.rows; } },
+    get info() { return info; },
     sources: sources,
     get target() { return target; },
     get msg() { return msg; },

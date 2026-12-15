@@ -307,6 +307,107 @@ try {
   const busy = await run(p, `SMPGET.open(6, 'inside'); document.querySelector('.smp-rec').click(); await __w(200); SMPGET.open(6, 'mic'); var a = await SMPGET.mic.start(), k = SMP.rec.key, s = SMPGET.mic.stream; await SMP.rec.stop(); SMPGET.close(); return [a, k, s].join('|');`);
   same('MIC does not start while something else is being recorded', busy, 'false|sampler|');
 
+  /* ── LINK and FREESOUND: the two sources that ask the server ──
+     The rig's server has a key (LINK_KEY=test) but no Freesound key, and may or may not have a fetcher,
+     so the page's fetch is stubbed: /smp/info always, /smp/yt and /smp/fs when a case sets them. */
+  const NET = `window.__real = window.__real || window.fetch;
+    window.__net = { info: { ytdlp: '2026.01.01', ffmpeg: true, key: true, freesound: true }, yt: null, fs: null, log: [] };
+    window.__json = function (body, status) { return Promise.resolve(new Response(JSON.stringify(body), { status: status || 200, headers: { 'content-type': 'application/json' } })); };
+    window.fetch = function (u, o) {
+      var s = String(u), n = window.__net;
+      if (s.indexOf('/smp/info') >= 0) { n.log.push('info'); return __json(n.info); }
+      if (s.indexOf('/smp/yt') >= 0 && n.yt) { n.log.push({ yt: JSON.parse(o.body), key: o.headers['x-key'] }); return n.yt(o); }
+      if (s.indexOf('/smp/fs') >= 0 && n.fs) { n.log.push({ fs: s, key: o.headers['x-key'] }); return n.fs(s); }
+      return window.__real.apply(this, arguments);
+    }; 1`;
+  await p.ev(NET);
+  const dim = await run(p, `localStorage.removeItem('psm_key'); __net.info = { ytdlp: null, ffmpeg: true, key: true, freesound: false };
+    SMPGET.close(); SMPGET.open(7, 'link'); await __w(200);
+    var k = function (key) { return document.querySelector('.smp-get-srcs [data-k="' + key + '"]'); }, o = {};
+    o.keys = ['mic', 'inside', 'link', 'freesound', 'file'].map(function (x) { return k(x) ? (k(x).classList.contains('off') ? 'off' : 'on') : 'none'; }).join();
+    o.link = (document.querySelector('.smp-get-off') || {}).textContent; o.noUrl = !document.querySelector('.smp-link-url');
+    SMPGET.open(7, 'freesound'); o.fs = (document.querySelector('.smp-get-off') || {}).textContent; o.noBox = !document.querySelector('.smp-fs-q');
+    o.asked = __net.log.filter(function (x) { return x === 'info'; }).length; SMPGET.close(); return o;`);
+  ok('what the server lacks is shown dim with the reason, asked once per opening', dim.keys === 'on,on,off,off,on' && /^Not set up on the server/.test(dim.link) && /fetcher/.test(dim.link) && dim.noUrl === true &&
+    /Freesound key/.test(dim.fs) && dim.noBox === true && dim.asked === 1, dim);
+
+  await p.ev(`__net.info = { ytdlp: '2026.01.01', ffmpeg: true, key: true, freesound: true }; __net.log.length = 0; 1`);
+  ok('once the server has its parts, the next opening shows both sources again', await run(p, `SMPGET.open(7, 'link'); await __w(200);
+    var on = !!document.querySelector('.smp-link-url') && !document.querySelector('.smp-get-srcs .off') && !document.querySelector('.smp-get-off'); SMPGET.close(); return on;`));
+  await p.ev(`SMPGET.open(7, 'link'); 1`);
+  await p.tap('.smp-link-url');
+  ok('a tap on the link box puts the cursor in it, and text typed there can be selected', await p.ev(`(function(){ var i = document.querySelector('.smp-link-url'); return document.activeElement === i && getComputedStyle(i).userSelect === 'text'; })()`));
+  await p.ev(`SMPGET.close(); 1`);
+  ok('a pasted link fills FROM from its t=', await run(p, `SMPGET.open(7, 'link'); var i = document.querySelector('.smp-link-url'); i.value = 'https://youtu.be/aqz-KE-bpKQ?t=1m5s'; i.dispatchEvent(new Event('input')); return document.querySelector('.smp-link-from').value;`) === '1:05');
+  const kq = await run(p, `await __w(200); var o = { url: document.querySelector('.smp-link-url').value, row: !!document.querySelector('.smp-key-in') };
+    o.done = await SMPGET.link.fetch(); o.msg = SMPGET.msg; o.sent = __net.log.filter(function (x) { return x.yt; }).length; return o;`);
+  ok('the answer about the server does not wipe what was typed; with no key on the phone the sheet asks for it and asks the server nothing',
+    kq.url === 'https://youtu.be/aqz-KE-bpKQ?t=1m5s' && kq.row === true && kq.done === false && kq.msg === 'Type the server key first' && kq.sent === 0, kq);
+  ok('a link that is not YouTube is refused before any request', await run(p, `var n = 0, real = window.fetch; window.fetch = function(){ n++; return real.apply(this, arguments); };
+    var i = document.querySelector('.smp-link-url'); i.value = 'https://vimeo.com/1'; i.dispatchEvent(new Event('input')); await SMPGET.link.fetch(); window.fetch = real; return n === 0 && SMPGET.msg === 'That link is not a YouTube video';`));
+  ok('wrong key: one plain line and the key is asked again', await run(p, `localStorage.setItem('psm_key', 'nope'); var i = document.querySelector('.smp-link-url'); i.value = 'https://youtu.be/aqz-KE-bpKQ'; i.dispatchEvent(new Event('input'));
+    await SMPGET.link.fetch(); return SMPGET.msg === 'Wrong key' && localStorage.getItem('psm_key') === null && !!document.querySelector('.smp-key-in');`));
+  const lk = await run(p, `var o = {}, wav = SMPC.wav([__sine(0.5, 220, 8000).getChannelData(0)], 8000), let_go;
+    __net.log.length = 0;
+    __net.yt = function () { return new Promise(function (f) { let_go = function () { f(new Response(wav, { status: 200, headers: { 'content-type': 'audio/mp4' } })); }; }); };
+    var k = document.querySelector('.smp-key-in'); k.value = ' test '; k.dispatchEvent(new Event('input'));
+    var i = document.querySelector('.smp-link-url'); i.value = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=65'; i.dispatchEvent(new Event('input'));
+    [].forEach.call(document.querySelectorAll('.smp-link-for button'), function (b) { if (b.textContent === '60') b.click(); });
+    var pr = SMPGET.link.fetch(); await __w(60);
+    o.mid = SMPGET.msg; o.dis = document.querySelector('.smp-link-go').disabled; o.dimmed = document.querySelector('.smp-get-srcs').classList.contains('busy');
+    document.querySelector('.smp-get-srcs [data-k="file"]').click(); o.stayed = SMP.state.src === 'link' && !!document.querySelector('.smp-link-url');
+    let_go(); o.done = await pr;
+    o.sent = __net.log.filter(function (x) { return x.yt; }); o.kept = localStorage.getItem('psm_key'); o.keyRow = !!document.querySelector('.smp-key-in');
+    o.take = SMPGET.takeBuffer ? +SMPGET.takeBuffer.duration.toFixed(2) : null; o.meta = SMPGET.takeMeta; o.msg = SMPGET.msg;
+    o.live = document.querySelector('.smp-link-go').disabled === false && !document.querySelector('.smp-get-srcs').classList.contains('busy'); return o;`);
+  ok('FETCH sends the link, the start and the length with the key; meanwhile a counter runs, FETCH waits and the other sources wait',
+    lk.sent.length === 1 && JSON.stringify(lk.sent[0]) === JSON.stringify({ yt: { url: 'https://youtu.be/aqz-KE-bpKQ', start: 65, dur: 60 }, key: 'test' }) && /^Fetching/.test(lk.mid) && lk.dis === true && lk.dimmed === true && lk.stayed === true, lk);
+  ok('the answer becomes a take that remembers where it came from; the key typed once is kept and not asked again',
+    lk.done === true && lk.take === 0.5 && JSON.stringify(lk.meta) === JSON.stringify({ src: 'link', name: 'yt aqz-K', url: 'https://youtu.be/aqz-KE-bpKQ?t=65' }) && lk.kept === 'test' && lk.keyRow === false && lk.msg === '' && lk.live === true, lk);
+  const le = await run(p, `__net.yt = function () { return __json({ error: 'YouTube refused this server', raw: 'ERROR: [youtube] x: Sign in to confirm' }, 502); };
+    var o = { done: await SMPGET.link.fetch(), msg: SMPGET.msg, raw: document.querySelector('.smp-get-raw').textContent, take: !!SMPGET.takeBuffer, live: document.querySelector('.smp-link-go').disabled === false };
+    __net.yt = function () { return Promise.resolve(new Response('not audio at all', { status: 200, headers: { 'content-type': 'audio/mp4' } })); };
+    o.bad = [await SMPGET.link.fetch(), SMPGET.msg, document.querySelector('.smp-get-raw').textContent].join('|');
+    document.querySelector('.smp-link-from').value = 'soon'; o.from = [await SMPGET.link.fetch(), SMPGET.msg].join('|'); document.querySelector('.smp-link-from').value = '';
+    __net.yt = null; return o;`);
+  ok('a refusal is the server\'s line with its raw reason in small type under it, and FETCH is live again', le.done === false && le.msg === 'YouTube refused this server' && le.raw === 'ERROR: [youtube] x: Sign in to confirm' && le.take === false && le.live === true, le);
+  ok('an answer that is not audio, and a FROM that is not a time, each get one plain line', le.bad === 'false|Could not read what the server sent|' && le.from === 'false|FROM is a time, like 1:05', le);
+  ok('two taps are one request; no answer gives a line and a live FETCH key', await run(p, `localStorage.setItem('psm_key', 'test'); var n = 0, real = window.fetch; SMPGET.T.fetchMs = 300;
+    window.fetch = function(u){ if (String(u).indexOf('/smp/yt') < 0) return real.apply(this, arguments); n++; return new Promise(function(){}); };
+    var a = SMPGET.link.fetch(), b = SMPGET.link.fetch(); await a; await b; window.fetch = real; SMPGET.T.fetchMs = 130000;
+    return n === 1 && SMPGET.msg === 'No answer from the server' && document.querySelector('.smp-link-go').disabled === false;`));
+
+  const FSNET = `window.__fsblob = window.__fsblob || URL.createObjectURL(new Blob([SMPC.wav([__sine(0.4, 330, 8000).getChannelData(0)], 8000)], { type: 'audio/wav' }));
+    window.__fsres = function (n) { return { id: n, name: n === 1 ? 'rain on tin.wav' : 'drip ' + n, author: n === 1 ? 'someone' : 'other', licence: n === 1 ? 'CC0' : 'CC BY 4.0', dur: n === 1 ? 4.2 : 59, preview: __fsblob, url: 'https://freesound.org/s/' + n + '/', bpm: n === 1 ? 92 : null }; }; 1`;
+  await p.ev(FSNET);
+  const fr = await run(p, `var o = {};
+    __net.log.length = 0;
+    __net.fs = function (u) { var page = +new URL(u, location.href).searchParams.get('page'); return __json({ count: 4, next: page === 1, results: page === 1 ? [__fsres(1), __fsres(2)] : [__fsres(3), __fsres(4)] }); };
+    SMPGET.open(7, 'freesound');
+    var a = SMPGET.fs.search('rain', 1), b = SMPGET.fs.search('rain', 1); await a; await b;
+    var rows = document.querySelectorAll('.smp-fs-row'); o.rows = rows.length; o.row0 = rows[0].textContent; o.asked = __net.log.filter(function (x) { return x.fs; });
+    o.more = !!document.querySelector('.smp-fs-more');
+    rows[0].click(); await __w(200); o.playing = rows[0].classList.contains('on') && SMPGET.fs.audio.paused === false; rows[0].click(); o.stopped = !rows[0].classList.contains('on') && SMPGET.fs.audio.paused === true;
+    rows[0].querySelector('.smp-fs-use').click(); for (var i = 0; i < 60 && !SMPGET.takeBuffer; i++) await __w(50);
+    o.took = !!SMPGET.takeBuffer && Math.abs(SMPGET.takeBuffer.duration - 0.4) < 0.05; o.meta = SMPGET.takeMeta; o.msg = SMPGET.msg;
+    document.querySelector('.smp-fs-more').click(); for (i = 0; i < 60 && document.querySelectorAll('.smp-fs-row').length < 4; i++) await __w(50);
+    o.rows2 = document.querySelectorAll('.smp-fs-row').length; o.more2 = !!document.querySelector('.smp-fs-more'); o.kept = !!SMPGET.takeBuffer; return o;`);
+  const took = fr.took, row0 = fr.row0 || '';
+  ok('Freesound rows show name, length, licence and author; USE makes a take that keeps the credit',
+    fr.rows === 2 && /rain/.test(row0) && /0:04/.test(row0) && /CC0/.test(row0) && /someone/.test(row0) && took && fr.meta.author === 'someone' && fr.meta.url === 'https://freesound.org/s/1/' && fr.meta.bpm === 92 &&
+    fr.meta.src === 'freesound' && fr.meta.licence === 'CC0' && fr.meta.name === 'rain on tin' && fr.msg === '', fr);
+  ok('two searches at once are one request, sent with the key; a row plays its preview and stops on the next tap', fr.asked.length === 1 && /[?&]q=rain(&|$)/.test(fr.asked[0].fs) && /[?&]page=1(&|$)/.test(fr.asked[0].fs) && fr.asked[0].key === 'test' &&
+    fr.playing === true && fr.stopped === true, fr);
+  ok('MORE adds the next page under the first and goes when there is no further page; the take stays', fr.more === true && fr.rows2 === 4 && fr.more2 === false && fr.kept === true, fr);
+  const fe = await run(p, `var o = {};
+    __net.fs = function () { return __json({ count: 0, next: false, results: [] }); }; o.none = [await SMPGET.fs.search('zzzz', 1), SMPGET.msg, document.querySelectorAll('.smp-fs-row').length].join('|');
+    __net.fs = function () { return __json({ error: 'Freesound is busy, try again in a minute' }, 502); }; o.busy = [await SMPGET.fs.search('rain', 1), SMPGET.msg].join('|');
+    __net.log.length = 0; o.blank = [await SMPGET.fs.search('   ', 1), SMPGET.msg, __net.log.length].join('|');
+    __net.fs = function () { return __json({ error: 'Wrong key' }, 403); }; o.key = [await SMPGET.fs.search('rain', 1), SMPGET.msg, String(localStorage.getItem('psm_key')), !!document.querySelector('.smp-key-in')].join('|');
+    localStorage.setItem('psm_key', 'test'); __net.fs = null; SMPGET.close(); return o;`);
+  ok('nothing found, a Freesound failure, an empty search and a wrong key each get one plain line', fe.none === 'true|Nothing found|0' && fe.busy === 'false|Freesound is busy, try again in a minute' &&
+    fe.blank === 'false|Type something to search for|0' && fe.key === 'false|Wrong key|null|true', fe);
+
   /* On a small phone the sheet rises right under the finger that asked for it. That same tap must not press a key in it. */
   await until('small phone: the sheet code is there', s, `typeof SMPGET === 'object' && typeof SMP === 'object'`);
   await s.ev(`window.__in = []; document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.smp-get')) __in.push(e.target.className || e.target.tagName); }, true); 1`);
@@ -334,6 +435,22 @@ try {
   yes('and still does with INFO open', await s.ev(`(function(){ var r = document.querySelector('.smp-menu').getBoundingClientRect(), q = document.querySelector('.smp-menu-store').getBoundingClientRect(); return r.top >= 0 && q.bottom <= innerHeight && document.querySelector('.smp-menu-info').textContent.length > 10; })()`));
   await s.tap('.smp-menu-x');
   await run(s, `SMPS.flush(); return true;`);
+  /* the two server sources on the small phone. Kept down here: opening them saves this page's state, which must not land before the reload above. */
+  await s.ev(HELPERS); await s.ev(NET); await s.ev(FSNET);
+  const sfit = await run(s, `var o = {}, m = document.getElementById('modSampler').getBoundingClientRect();
+    function inside(sel) { var e = document.querySelector(sel); if (!e) return sel + ' missing'; var r = e.getBoundingClientRect(); return r.top >= m.top - 0.5 && r.bottom <= innerHeight + 0.5 && r.left >= 0 && r.right <= innerWidth + 0.5 && r.width > 0; }
+    __net.fs = function () { var rs = []; for (var n = 1; n <= 15; n++) rs.push(__fsres(n)); return __json({ count: 40, next: true, results: rs }); };
+    localStorage.removeItem('psm_key'); SMPGET.open(3, 'link'); await __w(200);
+    o.link = ['.smp-get-x', '.smp-link-url', '.smp-key-in', '.smp-link-from', '.smp-link-for', '.smp-link-go'].map(inside).join();
+    localStorage.setItem('psm_key', 'test'); SMPGET.open(3, 'freesound'); await SMPGET.fs.search('rain', 1);
+    document.querySelector('.smp-fs-use').click(); for (var i = 0; i < 60 && !SMPGET.takeBuffer; i++) await __w(50);
+    var list = document.querySelector('.smp-fs-list');
+    o.fs = ['.smp-get-x', '.smp-fs-q', '.smp-fs-go', '.smp-fs-list', '.smp-take-play', '.smp-take-save', '.smp-take-done'].map(inside).join();
+    o.rows = document.querySelectorAll('.smp-fs-row').length; o.scrolls = list.scrollHeight > list.clientHeight + 1; o.take = !!SMPGET.takeBuffer;
+    var row = document.querySelector('.smp-fs-row').getBoundingClientRect(), use = document.querySelector('.smp-fs-use').getBoundingClientRect(); o.tall = row.height >= 26 && use.right <= innerWidth && use.width >= 36;
+    __net.fs = null; SMPGET.close(); return o;`);
+  ok('375 x 553: LINK with its key row, and FREESOUND with fifteen rows and a take open, both stay inside the tab; the list scrolls', sfit.link === 'true,true,true,true,true,true' && sfit.fs === 'true,true,true,true,true,true,true' &&
+    sfit.rows === 15 && sfit.scrolls === true && sfit.take === true && sfit.tall === true, sfit);
   ok('COPY duplicates, CLEAR empties and frees the audio', await run(p, `await SMP.copyPad(0, 9); var id = SMP.state.pads[9].id, same = id === SMP.state.pads[0].id;
     await SMP.clearPad(9); var kept = !!(await SMPS.getAudio(id)); await SMP.clearPad(0); return same && kept && (await SMPS.getAudio(id)) === null;`));
 

@@ -199,8 +199,48 @@ var SMPC = (function () {
     return out;
   }
 
+  /* ── a pasted YouTube link, and times written m:ss ──
+     linkId is the same rule the server applies (sampler-server.js videoId; a test holds the two
+     together): https, a YouTube host, and only the 11-character id counts. */
+  var YT_HOSTS = ['www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'];
+  function linkUrl(raw) {
+    if (typeof raw !== 'string') return null;
+    var u;
+    try { u = new URL(raw.trim()); } catch (e) { return null; }
+    return u.protocol === 'https:' && YT_HOSTS.indexOf(u.hostname) >= 0 ? u : null;
+  }
+  function linkId(raw) {
+    var u = linkUrl(raw), id = null, m;
+    if (!u) return null;
+    if (u.hostname === 'youtu.be') id = u.pathname.split('/')[1];
+    else if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else { m = u.pathname.match(/^\/(shorts|live|embed)\/([^/]+)/); if (m) id = m[2]; }
+    return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  }
+  /* Where the link says to start: t=65, t=65s, t=1m5s, t=1h2m3s, start=40, or #t=65. 0 when it says nothing. */
+  function linkStart(raw) {
+    var u = linkUrl(raw);
+    if (!u) return 0;
+    var t = u.searchParams.get('t') || u.searchParams.get('start') || (u.hash.match(/[#&]t=([^&]+)/) || [])[1] || '';
+    var m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(t);
+    if (!t || !m) return 0;
+    return Math.min(86400, (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0));
+  }
+  function fmtTime(sec) {
+    var s = Math.max(0, Math.floor(+sec || 0)), r = s % 60;
+    return Math.floor(s / 60) + ':' + (r < 10 ? '0' : '') + r;
+  }
+  /* '1:05', '90' or '1:02:03' as seconds; null for anything else. */
+  function parseTime(text) {
+    if (typeof text !== 'string') return null;
+    var t = text.trim();
+    if (!/^\d{1,5}(?::\d{1,2}){0,2}$/.test(t)) return null;
+    return Math.min(86400, t.split(':').reduce(function (a, x) { return a * 60 + (+x); }, 0));
+  }
+
   return {
     PADS: PADS, BLUE: BLUE, PAGES: PAGES, FITS: FITS, SRCS: SRCS, LIM: LIM,
+    linkId: linkId, linkStart: linkStart, fmtTime: fmtTime, parseTime: parseTime,
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
