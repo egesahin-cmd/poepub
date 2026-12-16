@@ -500,6 +500,27 @@ try {
   ok('the tap that opens GET never presses anything inside it', ghost.every((g, k) => g[0] === [0, 1, 2, 3, 4, 7][k] && g[1] === true && g[2] === ''), ghost);
 
 
+  /* ── TRACKER: a lane that plays a pad ── */
+  await off.ev(`try{dismissLanding()}catch(e){}; switchTab('burst'); 1`);
+  const mods = (q) => q.ev(`(function(){ TF.openPanel('lane', 0); document.querySelector('#tfPanel .tf-mod').click(); return [].slice.call(document.querySelectorAll('#tfPanel .tf-mod-opt')).map(function (o) { return o.dataset.m; }).join(); })()`);
+  same('the sampler is off: TRACKER\'s module list does not name it', await mods(off), ',voice,multi,birdbox,noise,riser');
+  await off.ev(`TF.openPanel(null); 1`); await sleep(400);          /* its save is written before the next page reads it */
+  await run(p, `SMPGET.close(); await SMP.clearPad(6); await SMP.savePad(4, __sine(0.3, 300, 48000), { name: 'crow' }); switchTab('burst'); TF.openPanel(null); TF.state.slot = 0; TF.state.slots[0].lanes.forEach(function (l) { l.mod = null; l.pad = 0; l.notes.fill(0); }); TF.render(); return true;`);
+  await p.tap('.tf-lbl[data-l="0"]'); await p.tap('#tfPanel .tf-mod'); await p.tap('#tfPanel .tf-mod-opt[data-m="sampler"]');
+  const lp = await p.ev(`(function(){ var q = function (s) { return document.querySelectorAll('#tfPanel ' + s).length; }, k = [].slice.call(document.querySelectorAll('#tfPanel .tf-pad')), r = function (i) { return k.filter(function (b) { return +b.dataset.i === i; })[0].getBoundingClientRect(); };
+    return { mod: TF.state.slots[0].lanes[0].mod, keys: k.length, mpc: r(0).left < r(15).left && r(0).top > r(15).top && Math.abs(r(3).top - r(0).top) < 1, knobs: [q('.tf-k-vol'), q('.tf-k-tune'), q('.tf-rate'), q('.tf-len-up')].join(), none: q('.tf-env') + q('.tf-k-dec') + q('.tf-k-a') + q('.tf-k-verb'),
+      full: k.every(function (b) { return b.classList.contains('none') === !SMP.buffers[+b.dataset.i]; }) }; })()`);
+  ok('picking SAMPLER shows the sixteen pads, VOL, TUNE, RATE and LENGTH, and no envelope', lp.mod === 'sampler' && lp.keys === 16 && lp.mpc === true && lp.knobs === '1,1,6,1' && lp.none === 0 && lp.full === true, lp);
+  const lane0 = () => p.ev(`(function(){ var l = document.querySelector('.tf-lbl[data-l="0"]'), n = document.querySelector('#tfPanel .tf-padname'); return [TF.state.slots[0].lanes[0].pad, l.textContent, l.classList.contains('none'), n.textContent, [].map.call(document.querySelectorAll('#tfPanel .tf-pad.on'), function (b) { return b.dataset.i; }).join('+')].join('|'); })()`);
+  await p.tap('#tfPanel .tf-pad[data-i="4"]'); same('a tap picks the pad: the lane is called by its number, the sheet by its name', await lane0(), '4|S05|false|crow|4');
+  await p.tap('#tfPanel .tf-pad[data-i="6"]'); same('an empty pad can be picked too, and shows that it is empty', await lane0(), '6|S07|true|empty|6');
+  await run(p, `await SMP.savePad(6, __sine(0.3, 300, 48000), { name: 'rain' }); return true;`); same('filled a moment later, the label and the sheet follow', await lane0(), '6|S07|false|rain|6');
+  await p.tap('.tf-lbl[data-l="1"]'); await p.tap('#tfPanel .tf-mod');
+  same('a second lane may be SAMPLER as well', await p.ev(`document.querySelector('#tfPanel .tf-mod-opt[data-m="sampler"]').classList.contains('dis')`), false);
+  await p.tap('#tfPanel .tf-mod-opt[data-m="sampler"]'); same('and is', await p.ev(`TF.state.slots[0].lanes.map(function (l) { return l.mod; }).join()`), 'sampler,sampler,,,');
+  same('a LINK master that reloads takes its patterns back from the room, which knows nothing of pads: its lanes keep theirs', await p.ev(`(function(){ var L = TF.state.slots[0].lanes; L[1].pad = 4; L[1].notes[0] = 3; TF.setSlotData(0, TF.packSlot(0)); L = TF.state.slots[0].lanes; return [L[0].mod, L[0].pad, L[1].mod, L[1].pad, L[1].notes[0]].join(); })()`), 'sampler,6,sampler,4,3');
+  await sleep(400); await p.ev(`TF.openPanel(null); switchTab('sampler'); 1`);
+
   /* the small phone again, now with p's saved pads: every new page has to fit the 110 px screen */
   await run(p, `SMPS.flush(); return true;`);
   await s.load('/'); await until('small phone: reloaded', s, `typeof SMP === 'object' && typeof SMPUI === 'object'`);
@@ -514,6 +535,15 @@ try {
     return r.top >= sc.top + 2 && r.bottom <= sc.bottom - 2 && r.left >= sc.left + 4 && r.right <= sc.right - 4 && r.width > 0 && (q === '.smp-time-why' || q.indexOf('speed') > 0 || hit === e || e.contains(hit)) && !over ? 1 : q + ' ' + [r.left, r.top, r.right, r.bottom].map(Math.round); }).join(); })()`);
   ok('time page fits the 110 px screen', tfit === '1,1,1,1,1,1,1,1', tfit);
   yes('the strip fits too, with − and + around the number', await s.ev(`(function(){ var last = 0; return ['.smp-stop', '.smp-bpm-dn', '#smpMaster', '.smp-bpm-up', '.smp-getkey', '.smp-dots'].every(function (q) { var r = document.querySelector(q).getBoundingClientRect(), ok = r.left >= last - 0.5 && r.right <= innerWidth - 8; last = r.right; return ok; }); })()`));
+  /* TRACKER's sheet for a SAMPLER lane on the small phone. p has saved its lanes by now; this page reads them when the tab opens. */
+  await s.ev(`switchTab('burst'); TF.openPanel('lane', 0); 1`); await sleep(200);
+  const lfit = await s.ev(`(function(){ var P = document.getElementById('tfPanel'), b = P.getBoundingClientRect(), bad = [].slice.call(P.querySelectorAll('.tf-pad, .tf-rate, .tf-len-up, .tf-len-dn, .tf-k-vol .fxk-dial, .tf-k-tune .fxk-dial')).filter(function (e) { var r = e.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return r.top < b.top || r.bottom > b.bottom || r.left < b.left || r.right > b.right || r.height < 26 || !(hit === e || e.contains(hit)); }).map(function (e) { return e.className + (e.dataset.i || ''); });
+    return { lane: TF.state.slots[0].lanes[0].mod, n: P.querySelectorAll('.tf-pad').length, bad: bad, scrolls: P.scrollHeight > P.clientHeight + 1 }; })()`);
+  ok('375 x 553: the lane sheet with its sixteen pads fits without scrolling, every key under the finger', lfit.lane === 'sampler' && lfit.n === 16 && lfit.bad.length === 0 && lfit.scrolls === false, lfit);
+  await s.tap('#tfPanel .tf-mod');
+  yes('and SAMPLER, last in the module list, can be reached there', await s.ev(`(function(){ var o = document.querySelector('#tfPanel .tf-mod-opt[data-m="sampler"]'), r = o.getBoundingClientRect(), hit = document.elementFromPoint(r.left + 40, r.top + r.height / 2); return hit === o; })()`));
+  await s.ev(`TF.openPanel(null); switchTab('sampler'); 1`);
   await s.tap('.smp-dots');
   yes('the menu fits the small phone', await s.ev(`(function(){ var m = document.querySelector('.smp-menu'); if (!m) return 'no menu'; var r = m.getBoundingClientRect();
     return r.top >= 0 && r.bottom <= innerHeight && [].slice.call(m.querySelectorAll('[data-a], .smp-menu-store')).every(function (b) { var q = b.getBoundingClientRect(); return q.top >= r.top && q.bottom <= r.bottom && q.left >= 0 && q.right <= innerWidth; }); })()`));
@@ -539,6 +569,14 @@ try {
     sfit.rows === 15 && sfit.scrolls === true && sfit.take === true && sfit.tall === true, sfit);
   ok('COPY duplicates, CLEAR empties and frees the audio', await run(p, `await SMP.copyPad(0, 9); var id = SMP.state.pads[9].id, same = id === SMP.state.pads[0].id;
     await SMP.clearPad(9); var kept = !!(await SMPS.getAudio(id)); await SMP.clearPad(0); return same && kept && (await SMPS.getAudio(id)) === null;`));
+
+  /* TRACKER plays the pads whether or not the SAMPLER tab has ever been opened; opened later, it shows what is sounding */
+  await run(p, `await SMP.savePad(2, __sine(2, 300, 48000), { name: 'long' }); SMP.set(2, 'loop', true); SMPS.flush(); switchTab('burst'); TF.state.slots[0].lanes.forEach(function (l, j) { l.mod = j ? null : 'sampler'; l.pad = 2; l.mute = false; l.notes.fill(0); l.notes[0] = j ? 0 : 16; }); TF.render(); await __w(400); return true;`);
+  await p.load('/'); await until('reloaded, the tab not opened yet', p, `typeof SMPUI === 'object' && !!SMP.buffers[2]`);
+  await p.ev(`try{dismissLanding()}catch(e){}; switchTab('burst'); 1`); await p.tap('#tfPlay'); await until('TRACKER plays a pad all the same', p, `SMP._voices(2) === 1 && SMP.lit(2)`);
+  await p.tap('.tab[data-tab="sampler"]');
+  same('and the tab, opened for the first time while it sounds, shows that pad lit', await p.ev(`[].map.call(document.querySelectorAll('.smp-pad.on'), function (b) { return b.dataset.i; }).join()`), '2');
+  await p.ev(`TF.stop(); 1`);
 
   ok('no page errors', off.errors.length + p.errors.length + s.errors.length === 0, [off.errors, p.errors, s.errors]);
   await p.load('/?sampler=off'); yes('?sampler=off removes it', await p.ev(`!document.querySelector('.tab[data-tab="sampler"]')`));

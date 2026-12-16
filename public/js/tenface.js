@@ -18,7 +18,7 @@ var TF = (function () {
   var DEF_KIT = ['kick', 'snare', 'ch', 'clap', 'oh'];
   var RATES = [0.5, 2 / 3, 1, 4 / 3, 2, 4];
   var STORE = 'ptf_';
-  var MODS = ['voice', 'multi', 'birdbox', 'noise', 'riser'];   /* modules a lane can gate, by their FX keys */
+  var MODS = ['voice', 'multi', 'birdbox', 'noise', 'riser', 'sampler'];   /* what a lane can play instead of a drum: modules it gates, by their FX keys, and the SAMPLER's pads */
   var ENV = { a: 10, d: 200, s: 70, r: 300 };                    /* ms, ms, %, ms */
 
   /* ── pure helpers (unit-tested in Node, see test/tenface/core.test.js) ───── */
@@ -26,7 +26,7 @@ var TF = (function () {
   function lane(snd) {
     return { snd: snd, vol: 80, tune: 0, dec: 50, tone: 50, rate: 1, len: ROWS, mute: false,
              fx: { comp: 0, drive: 0, verb: 0 }, steps: new Array(MAX).fill(0),
-             mod: null, notes: new Array(MAX).fill(0), env: { a: ENV.a, d: ENV.d, s: ENV.s, r: ENV.r } };
+             mod: null, pad: 0, notes: new Array(MAX).fill(0), env: { a: ENV.a, d: ENV.d, s: ENV.s, r: ENV.r } };
   }
   function slot() { return { lanes: DEF_KIT.map(lane) }; }
   function defaults() {
@@ -55,7 +55,7 @@ var TF = (function () {
       len: int(o.len, 8, MAX, d.len), mute: typeof o.mute === 'boolean' ? o.mute : d.mute,
       fx: fxOf(o.fx, d.fx),
       steps: d.steps.map(function (z, i) { var v = steps[i]; return v === 1 || v === 2 ? v : 0; }),
-      mod: MODS.indexOf(o.mod) >= 0 ? o.mod : null,
+      mod: MODS.indexOf(o.mod) >= 0 ? o.mod : null, pad: int(o.pad, 0, 15, 0),
       notes: normNotes(o.notes),
       env: { a: num(e.a, 0, 2000, ENV.a), d: num(e.d, 0, 2000, ENV.d), s: num(e.s, 0, 100, ENV.s), r: num(e.r, 0, 4000, ENV.r) }
     };
@@ -104,7 +104,7 @@ var TF = (function () {
         var seen = {};
         return { lanes: ds.lanes.map(function (dl, j) {
           var l = normLane(lanes[j], dl);
-          if (l.mod && seen[l.mod]) l.mod = null;               /* one lane per module */
+          if (l.mod && l.mod !== 'sampler' && seen[l.mod]) l.mod = null;   /* one lane per module; any number may play pads */
           if (l.mod) seen[l.mod] = true;
           return l;
         }) };
@@ -375,7 +375,9 @@ var TF = (function () {
       lastT = to;
       for (var i = 0; i < ev.length; i++) {
         var e = ev[i], l = state.slots[e.slot].lanes[e.lane];
-        if (e.kind === 'note') noteOn(l.mod, e.t, e.t + e.len * stepDur(state.bpm, l.rate), l.env);
+        var tOff = e.t + e.len * stepDur(state.bpm, l.rate);
+        if (e.kind === 'note' && l.mod === 'sampler') padOn(e.lane, e.t, tOff, l);
+        else if (e.kind === 'note') noteOn(l.mod, e.t, tOff, l.env);
         else voice(AC, run[e.lane], l.snd, e.t, { tune: l.tune, dec: l.dec, tone: l.tone, accent: e.v === 2 });
         scheduled++;
         if (api._onEvent) api._onEvent(e);
@@ -444,6 +446,7 @@ var TF = (function () {
     if (playing) return;
     var c = getAC(); graph(); syncLanes();          /* vol/mute may have been edited while stopped */
     run = nodes.lanes.map(function (lg) { var g = c.createGain(); g.connect(lg); return g; });
+    told = 0;                                        /* said again at the first step: a BPM set a moment ago counts from there */
     clock = null; newClock(at > c.currentTime ? at : c.currentTime + 0.05);
     lastT = c.currentTime; playing = true;
     ensureWorker().postMessage('start');
@@ -454,7 +457,8 @@ var TF = (function () {
      code writes (TONE GEN has no channel, so index.html gives it rsGateNode()). The
      module itself is switched on and off by its own handler, exactly as its button
      does, so the button, the app autogain and LINK all stay true. While a module is
-     switched on by TRACKER it is `owned`; one switched on by hand is never touched. */
+     switched on by TRACKER it is `owned`; one switched on by hand is never touched.
+     SAMPLER is here for its name and colour only: see SAMPLER lanes, below. */
   var MOD = {
     voice: { name: 'VOICE', color: '#d9a0d5', settle: 0.6, /* no power: "on" = always voice; its voicing fades ~0.25 s */
       isOn: function () { return vtInitialized && VT.getAlwaysVoice(); },
@@ -469,7 +473,8 @@ var TF = (function () {
       on: function () { if (nOn) return; if (!nsInitialized) { nsInitialized = true; randomizeNoise(); } toggleNoise(); },
       off: function () { if (nOn) toggleNoise(); } },
     riser: { name: 'TONE GEN', color: '#a0ad95',
-      isOn: function () { return rsPlaying; }, on: function () { if (!rsPlaying) toggleRiser(); }, off: function () { if (rsPlaying) toggleRiser(); } }
+      isOn: function () { return rsPlaying; }, on: function () { if (!rsPlaying) toggleRiser(); }, off: function () { if (rsPlaying) toggleRiser(); } },
+    sampler: { name: 'SAMPLER', color: '#2438c9' }
   };
   var owned = {};                                     /* module -> its off-timer */
   function gate(k) { return k === 'riser' ? rsGateNode().gain : FX.ports(k).inp.gain; }
@@ -514,6 +519,14 @@ var TF = (function () {
     }, 40);
   }
 
+  /* ── SAMPLER lanes ────────────────────────────────────────────────────────
+     A note plays one of the sampler's pads (sampler-engine.js, on the page only where the sampler is
+     switched on); its end lets go of a HOLD pad and stops a LOOP pad. Nothing is gated and nothing is
+     owned: hand and TRACKER play the same pads. The hits carry the lane's FX name, so that stop and M
+     find what this lane has started and nothing else. */
+  function padOn(j, t, tOff, L) { if (typeof SMP !== 'undefined') SMP.play(L.pad, t, tOff, { vol: L.vol, tune: L.tune, by: 'tf' + (j + 1) }); }
+  function padOff(j, cut) { if (typeof SMP !== 'undefined') SMP.stopBy('tf' + (j + 1), cut); }
+
   function stop() {
     if (!playing) return;
     var p = clock.pendingSlot;
@@ -524,6 +537,7 @@ var TF = (function () {
     var r = run; run = null;
     r.forEach(function (g) { g.gain.setTargetAtTime(0, AC.currentTime, 0.008); });
     Object.keys(owned).forEach(release);
+    for (var i = 0; i < LANES; i++) padOff(i);
     setTimeout(function () { r.forEach(function (g) { g.disconnect(); }); }, 250);
     for (var j = 0; j < LANES; j++) for (var c = 0; c < shown.length; c++) shown[c](j, -1);
     /* a switch still pending lands now; one taken but not yet heard lost its queue entry */
@@ -710,7 +724,8 @@ var TF = (function () {
       var m = h('button', 'tf-mute', 'M'); m.dataset.l = j;
       m.onclick = function () {
         var L = lanesNow()[j]; L.mute = !L.mute; syncLanes();
-        if (L.mute && L.mod) release(L.mod);          /* a module lane's note is cut like a drum lane's hit */
+        if (L.mute && L.mod === 'sampler') padOff(j, true);   /* a pad's or a module's note is cut like a drum lane's hit */
+        else if (L.mute && L.mod) release(L.mod);
         render();
       };
       col.append(l, m); foot.appendChild(col); el.lbls[j] = l; el.mutes[j] = m;
@@ -785,10 +800,13 @@ var TF = (function () {
       if (L.mod) sel.classList.add('dim');            /* still there: picking a sound leaves the module */
       head.appendChild(sel);
       modPicker(head, j, L);
-      if (L.mod) { envPanel(row, L); timing(row, L); return; }
+      var volTune = function (r) {
+        knob(r, 'VOL', 'vol', L.vol, 0, 100, pct, function (v) { L.vol = v; syncLanes(); save(); });
+        knob(r, 'TUNE', 'tune', L.tune, -12, 12, function (v) { return (v > 0 ? '+' : '') + v; }, function (v) { L.tune = v; save(); });
+      };
+      if (L.mod) { if (L.mod === 'sampler') padPanel(row, L, volTune); else envPanel(row, L); timing(row, L); return; }
       var shape = row();
-      knob(shape, 'VOL', 'vol', L.vol, 0, 100, pct, function (v) { L.vol = v; syncLanes(); save(); });
-      knob(shape, 'TUNE', 'tune', L.tune, -12, 12, function (v) { return (v > 0 ? '+' : '') + v; }, function (v) { L.tune = v; save(); });
+      volTune(shape);
       knob(shape, 'DECAY', 'dec', L.dec, 0, 100, pct, function (v) { L.dec = v; save(); });
       knob(shape, 'TONE', 'tone', L.tone, 0, 100, pct, function (v) { L.tone = v; save(); });
       var fx = row();
@@ -816,6 +834,33 @@ var TF = (function () {
     up.onclick = function () { L.len = Math.min(MAX, L.len + 1); val.textContent = L.len; render(); };
     len.append(dn, val, up);
   }
+  /* The pad a SAMPLER lane plays: sixteen keys laid out as on the SAMPLER tab, 01 bottom left, and the
+     chosen one's name beside them. */
+  function padPanel(row, L, volTune) {
+    var r = row('tf-padrow'), keys = h('div', 'tf-pads'), side = h('div', 'tf-padside'), knobs = h('div', 'tf-row');
+    for (var k = 0; k < 16; k++) (function (i) {
+      var b = h('button', 'tf-pad', padNo(i)); b.dataset.i = i;
+      b.onclick = function () { L.pad = i; render(); };
+      keys.appendChild(b);
+    })((3 - (k >> 2)) * 4 + k % 4);
+    side.append(h('div', 'tf-padname'), knobs);
+    volTune(knobs);
+    r.append(keys, side);
+    paintPads();
+  }
+  function padNo(i) { return (i < 9 ? '0' : '') + (i + 1); }
+  function padThere(i) { return typeof SMP !== 'undefined' && !!SMP.buffers[i]; }
+  /* Whatever shows which pads are filled: the labels of SAMPLER lanes, and the keys above when they are on
+     screen. The sampler calls this when a pad has changed. */
+  function paintPads() {
+    if (!mounted) return;
+    var L = lanesNow(), P = panel && panel.kind === 'lane' && L[panel.lane].mod === 'sampler' ? L[panel.lane] : null;
+    for (var j = 0; j < LANES; j++) el.lbls[j].classList.toggle('none', L[j].mod === 'sampler' && !padThere(L[j].pad));
+    if (!P) return;
+    [].forEach.call(el.panel.querySelectorAll('.tf-pad'), function (b) { var i = +b.dataset.i; b.classList.toggle('on', i === P.pad); b.classList.toggle('none', !padThere(i)); });
+    var name = el.panel.querySelector('.tf-padname');
+    if (name) { name.textContent = padThere(P.pad) ? SMP.state.pads[P.pad].name || 'pad ' + padNo(P.pad) : 'empty'; name.classList.toggle('none', !padThere(P.pad)); }
+  }
   /* A custom list, not a <select>: iOS draws its own picker and drops option colours. */
   function modPicker(head, j, L) {
     var wrap = h('div', 'tf-modw'), b = h('button', 'tf-mod', L.mod ? MOD[L.mod].name : 'MODULE ▾');
@@ -823,9 +868,10 @@ var TF = (function () {
     var list = h('div', 'tf-mod-list');
     var taken = lanesNow().map(function (x, i) { return i === j ? null : x.mod; });
     [''].concat(MODS).forEach(function (m) {
+      if (m === 'sampler' && !(typeof smpOn !== 'undefined' && smpOn)) return;      /* a phone where the sampler is off has no such module */
       var o = h('button', 'tf-mod-opt', m ? MOD[m].name : 'NONE'); o.dataset.m = m;
       if (m) o.style.setProperty('--tf-mc', MOD[m].color);
-      if (m && taken.indexOf(m) >= 0) o.classList.add('dis');
+      if (m && m !== 'sampler' && taken.indexOf(m) >= 0) o.classList.add('dis');
       if ((L.mod || '') === m) o.classList.add('on');
       o.onclick = function () {
         if (o.classList.contains('dis')) return;
@@ -896,7 +942,7 @@ var TF = (function () {
     for (var j = 0; j < LANES; j++) {
       for (var s = 0; s < ROWS; s++) paintCell(el.cells[j][s], L[j]);
       var m = L[j].mod ? MOD[L[j].mod] : null;
-      el.lbls[j].textContent = m ? m.name : NAMES[L[j].snd] || L[j].snd.toUpperCase();
+      el.lbls[j].textContent = L[j].mod === 'sampler' ? 'S' + padNo(L[j].pad) : m ? m.name : NAMES[L[j].snd] || L[j].snd.toUpperCase();
       el.lbls[j].classList.toggle('tf-m', !!m);
       el.cells[j].forEach(function (c) { c.style.setProperty('--tf-mc', m ? m.color : ''); });
       el.lbls[j].style.setProperty('--tf-mc', m ? m.color : '');
@@ -904,6 +950,7 @@ var TF = (function () {
       el.lbls[j].classList.toggle('open', !!panel && panel.kind === 'lane' && panel.lane === j);
       el.mutes[j].classList.toggle('on', L[j].mute);
     }
+    paintPads();
     el.bus.classList.toggle('open', !!panel && panel.kind === 'bus');
     if (!playing) { heard = []; playPage = -1; paintPages(); }
     paintHeads();
@@ -932,10 +979,14 @@ var TF = (function () {
     setBpm: function (v) { setBpm(v); },
     /* the tempo as it is heard: cb(t, bpm), see tell() */
     onTempo: function (cb) { tempoCbs.push(cb); },
+    /* a pad was filled, emptied or named: see SAMPLER lanes */
+    paintPads: function () { paintPads(); },
     /* a whole slot, packed, from the master; the current one also brings its gains and sends */
     packSlot: function (i) { return packSlot(state.slots[i]); },
     setSlotData: function (i, v) {
+      var own = state.slots[i].lanes;
       state.slots[i] = unpackSlot(v);
+      state.slots[i].lanes.forEach(function (l, j) { l.pad = own[j].pad; });   /* not in the pack, the sampler being each phone's own: a master that takes its room back keeps its pads */
       if (i === state.slot) { syncLanes(); pushFx(); if (panel) fillPanel(); }
       render();
     }, play: play, stop: stop, setBusVol: setBusVol, syncLanes: function () { syncLanes(); },

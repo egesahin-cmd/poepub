@@ -79,9 +79,10 @@ window.__room = function (lead, bpm, beats, sr) {
 window.__loud = function (b) { var d = b.getChannelData(0); for (var i = 0; i < d.length; i++) if (Math.abs(d[i]) > 0.4) return i / b.sampleRate; return -1; };
 /* what the sampler's bus gives while go() runs and for ms after it: one channel of samples, from the recorder */
 window.__take = async function (go, ms) { await SMP.rec.start('sampler'); await go(); await __w(ms); var r = await SMP.rec.stop(); SMPGET.close(); return { d: r.buffer.getChannelData(0), sr: r.buffer.sampleRate }; };
-/* where that gets loud after being quiet, and how loud each of those is: [{t, pk}], t in seconds from the first */
-window.__hitsIn = function (tk, lvl) {
-  var out = [], d = tk.d, sr = tk.sr, hold = Math.round(0.05 * sr);
+/* where that gets loud after being quiet, and how loud each of those is: [{t, pk}], t in seconds from the first.
+   gap: how long after one the next may come (50 ms unless given) */
+window.__hitsIn = function (tk, lvl, gap) {
+  var out = [], d = tk.d, sr = tk.sr, hold = Math.round((gap || 0.05) * sr);
   for (var i = 0; i < d.length; i++) if (Math.abs(d[i]) > lvl) { for (var m = 0, k = i; k < Math.min(d.length, i + hold); k++) m = Math.max(m, Math.abs(d[k])); out.push({ t: i / sr, pk: m }); i += hold; }
   return out.map(function (h) { return { t: h.t - out[0].t, pk: h.pk }; });
 };

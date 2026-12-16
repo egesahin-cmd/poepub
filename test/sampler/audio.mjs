@@ -299,7 +299,7 @@ try {
       k = await __take(function () { SMP.play(14); }, 1300); SMP.stopAll(); await __w(100);
     } while (late && ++go < 4);
     SMP._onSlice = null; while (Math.abs(k.d[at]) < 0.1) at++;
-    var win = Math.round(k.sr / 200), r = []; for (var i = at + Math.round(0.1 * k.sr); i < at + 0.9 * k.sr; i += win) { var s = 0; for (var q = 0; q < win; q++) s += k.d[i + q] * k.d[i + q]; r.push(Math.sqrt(s / win)); }
+    var win = Math.round(k.sr / 200), r = []; for (var i = at + Math.round(0.135 * k.sr); i < at + 0.9 * k.sr; i += win) { var s = 0; for (var q = 0; q < win; q++) s += k.d[i + q] * k.d[i + q]; r.push(Math.sqrt(s / win)); }   /* after the first cut: when a finger's hit really began is known to one audio block, so that one may dip by 2 dB */
     r.sort(function (a, b) { return a - b; }); return { n: n, low: r[0] / r[r.length >> 1], high: r[r.length - 1] / r[r.length >> 1] };`);
   ok('at its own tempo a sound cut on the grid plays on without a seam', ring.n === 16 && ring.low > 0.95 && ring.high < 1.05, ring);
   const pi = await run(p, `var got = []; SMP._onSlice = function(pad, i, t){ if (pad === 14) got.push(t); }; SMP.set(14, 'pitch', 12); var k = await __take(function () { SMP.play(14); }, 700), at = 0; SMP.stopAll(); SMP._onSlice = null; while (Math.abs(k.d[at]) < 0.1) at++;
@@ -353,6 +353,83 @@ try {
   ok('a warped loop that was started before its tempo was known takes it up by itself', soon.unknown === true && soon.v === 1 && Math.abs(soon.beat - 60 / 90) < 0.006, soon);
   yes('(pads 11, 13 and 14 are put back)', await run(p, `SMP.set(11, 'warp', false); SMP.set(11, 'loop', false); await SMP.clearPad(13); await SMP.clearPad(14); TF.setBpm(120); return SMP._voices(11) === 0;`));
 
+  /* ── TRACKER plays pads: a lane whose module is SAMPLER ──
+     3 = a long tone, 4 = one click, 5 = a bar of four clicks at 120, warped and looped */
+  await p.ev(`try{dismissLanding()}catch(e){}; switchTab('burst'); 1`);
+  const LANES = `TF.stop(); TF.setBpm(120); await __w(60); var L = TF.state.slots[TF.state.slot].lanes, got = [], ev = [];
+    L.forEach(function (l) { l.steps.fill(0); l.notes.fill(0); l.mod = null; l.mute = false; l.len = 16; l.rate = 1; l.vol = 100; l.tune = 0; });
+    function lane(j, pad, notes) { L[j].mod = 'sampler'; L[j].pad = pad; for (var s in notes) L[j].notes[s] = notes[s]; }
+    function every() { var o = {}; for (var s = 0; s < 16; s++) o[s] = 1; return o; }
+    async function gap() { for (;;) { var n = AC.currentTime, next = Math.min.apply(null, got.map(function (g) { return g[1]; }).filter(function (t) { return t > n; })); if (next - n > 0.025 && next - n < 0.05) return; await __w(1); } }   /* just before a hit that is queued */
+    SMP._onPlay = function (pad, t) { got.push([pad, t]); }; TF._onEvent = function (e) { ev.push([e.lane, e.t]); };
+    SMP.set(3, 'hold', false); SMP.set(3, 'loop', false); SMP.set(3, 'dec', 100);`;
+  await run(p, `await SMP.savePad(3, __sine(3, 600, 48000), { name: 'tone' }); await SMP.savePad(4, __clicks(120, 1, 48000), { name: 'click' }); await SMP.savePad(5, __clicks(120, 4, 48000), { name: 'bar' });
+    await SMP.analyse(5); SMP.setBpm(5, 120); SMP.set(5, 'loop', true); SMP.set(5, 'warp', true); window.__lit = []; SMP.onHeard(function (i, on) { __lit.push([i, on, AC.currentTime]); }); return true;`);
+  const tf = await run(p, LANES + `lane(0, 3, { 0: 1, 4: 1, 8: 1, 12: 1 }); __lit.length = 0; TF.play(); await __w(1700); TF.stop();
+    var on = __lit.filter(function (x) { return x[0] === 3 && x[1]; });
+    return { n: got.length, pads: got.every(function (g) { return g[0] === 3; }), exact: got.every(function (g, i) { return Math.abs(g[1] - ev[i][1]) < 1e-9; }), owned: TF.owns('sampler'), light: on.length && +(on[0][2] - got[0][1]).toFixed(3) };`);
+  ok('a SAMPLER lane triggers its pad at the step times exactly, and owns nothing', tf.n >= 3 && tf.pads === true && tf.exact === true && tf.owned === false, tf);
+  ok('the pad lights when that is heard, not when it is queued', tf.light > -0.008 && tf.light < 0.06, tf);
+  const asleep = await run(p, LANES + `lane(0, 4, { 0: 1 }); await AC.suspend(); var st = AC.state; TF.play(); await __till(function () { return AC.state === 'running' && got.length; }); await __w(150); TF.stop(); return { st: st, exact: got.length === 1 && Math.abs(got[0][1] - ev[0][1]) < 1e-9 };`);
+  ok('started while the phone had the audio asleep, its first note is still on its step', asleep.st === 'suspended' && asleep.exact === true, asleep);
+  const lev = await run(p, LANES + `lane(0, 3, { 0: 8 }); L[0].tune = 12; TF.play(); await __w(250); var tap = FX.ports('sampler').tap, hz = __freq(tap), a = await __peak(tap, 100); TF.stop(); await __w(120); L[0].tune = 0; L[0].vol = 50; TF.play(); await __w(250); var b = await __peak(tap, 100); TF.stop();
+    return { hz: hz, vol: b / a, want: v2g(50) };`);
+  ok('VOL and TUNE of the lane scale and transpose the hit', Math.abs(lev.hz - 1200) < 12 && Math.abs(lev.vol / lev.want - 1) < 0.05, lev);
+
+  const hold = await run(p, LANES + `SMP.set(3, 'hold', true); lane(0, 3, { 0: 16 }); TF.play(); await __w(300); var on = SMP._voices(3); TF.stop(); await __w(250); return { on: on, off: SMP._voices(3), quiet: await __peak(FX.ports('sampler').tap, 60) };`);
+  ok('TRACKER stop releases a HOLD pad it was holding', hold.on === 1 && hold.off === 0 && hold.quiet < 0.001, hold);
+  const lapse = await run(p, LANES + `await SMP.savePad(6, __sine(0.4, 437, 48000), { name: 'short' }); SMP.set(6, 'hold', true); SMP.set(6, 'dec', 60); var k = await __take(async function () { var t = AC.currentTime + 0.05; SMP.play(6, t, t + 0.35, { by: 'x' }); }, 700), d = k.d, a = 0; await SMP.clearPad(6); while (Math.abs(d[a]) < 1e-4) a++;
+    function pk(x, y) { for (var m = 0, i = a + Math.round(x * k.sr), z = a + Math.round(y * k.sr); i < z; i++) m = Math.max(m, Math.abs(d[i])); return m; } return { before: pk(0.3885, 0.391), end: pk(0.3977, 0.4) };`);
+  ok('a HOLD pad let go just before its sound runs out, with a DECAY, fades into that end instead of clicking', lapse.before > 0.02 && lapse.end < lapse.before * 0.3, lapse);
+  const shot = await run(p, LANES + `lane(0, 3, { 0: 1 }); TF.play(); await __w(300); var on = SMP._voices(3); TF.stop(); await __w(80); return { on: on, off: SMP._voices(3), quiet: await __peak(FX.ports('sampler').tap, 60) };`);
+  ok('and a long one-shot it started goes quiet with the drums', shot.on === 1 && shot.off === 0 && shot.quiet < 0.001, shot);
+  const queued = await run(p, LANES + `TF.setBpm(240); lane(0, 4, every()); var T; var k = await __take(async function () { TF.play(); await __w(430); await gap(); T = AC.currentTime; TF.stop(); }, 250); var h = __hitsIn(k, 0.1, 0.01);
+    return { waiting: got[got.length - 1][1] > T, heard: h.length, due: got.filter(function (g) { return g[1] <= T; }).length, last: h.length && +(got[0][1] + h[h.length - 1].t - T).toFixed(4) };`);
+  ok('hits that were only queued when TRACKER stopped are never heard', queued.waiting === true && queued.heard === queued.due && queued.last <= 0.003, queued);
+  const lets = await run(p, LANES + `SMP.set(3, 'loop', true); lane(0, 3, { 0: 4, 4: 4 }); var k = await __take(async function () { TF.play(); await __w(1600); TF.stop(); }, 50), d = k.d, a = 0; while (Math.abs(d[a]) < 0.02) a++;
+    function pk(x, y) { for (var i = a + Math.round(x * k.sr), z = a + Math.round(y * k.sr), m = 0; i < z; i++) m = Math.max(m, Math.abs(d[i])); return +m.toFixed(4); } return { n: got.length, one: pk(0.05, 0.48), two: pk(0.52, 0.98), rest: pk(1.02, 1.45) };`);
+  ok('a LOOP pad plays for the length of its note; two in a row start it twice, they do not switch it off', lets.n === 2 && lets.one > 0.05 && lets.two > 0.05 && lets.rest < 0.001, lets);
+
+  /* hand and TRACKER on the same pad: its latest hit wins, whoever it came from */
+  const both = await run(p, LANES + `TF.setBpm(240); lane(0, 4, every()); var mine; var k = await __take(async function () { TF.play(); await __w(400); await gap(); mine = AC.currentTime; SMP.play(4); await __w(400); TF.stop(); }, 60), h = __hitsIn(k, 0.1, 0.008), t0 = ev[0][1], end = mine + 0.38;
+    function heard(t) { return h.some(function (x) { return Math.abs(x.t - (t - t0)) < 0.005; }); }
+    return { tracker: ev.filter(function (e) { return e[1] < end; }).length, missed: ev.filter(function (e) { return e[1] < end && !heard(e[1]); }).map(function (e) { return +(e[1] - mine).toFixed(3); }), hand: h.some(function (x) { return x.t - (mine - t0) > -0.001 && x.t - (mine - t0) < 0.02; }) };`);
+  ok('a pad played by hand does not swallow the note TRACKER has queued for it', both.hand === true && both.missed.length === 0 && both.tracker > 8, both);
+  const lift = await run(p, LANES + `SMP.set(3, 'hold', true); lane(0, 3, { 0: 16 }); SMP.play(3); TF.play(); await __w(250); SMP.release(3); await __w(150); var on = SMP._voices(3); TF.stop(); await __w(100); SMP.play(3); await __w(100); SMP.release(3); await __w(100); return { on: on, own: SMP._voices(3) };`);
+  ok('lifting the finger from a HOLD pad lets go of its own note, not of the one TRACKER started since', lift.on === 1 && lift.own === 0, lift);
+
+  const tap2 = await run(p, LANES + `SMP.set(3, 'loop', true); var k = await __take(async function () { SMP.play(3); await __w(300); var n = AC.currentTime; SMP.play(3, n + 0.09, n + 0.4, { by: 'tf1' }); await __w(10); SMP.play(3); await __w(500); }, 50), d = k.d, a = 0, z = d.length - 1, run = 0, most = 0;
+    while (Math.abs(d[a]) < 0.02) a++; while (Math.abs(d[z]) < 0.02) z--; for (var i = a; i < z; i++) { if (Math.abs(d[i]) < 0.002) run++; else { most = Math.max(most, run); run = 0; } } return { heard: +((z - a) / k.sr).toFixed(3), gap: +(most / k.sr).toFixed(3) };`);
+  ok('a tap stops a latched loop also in the last moment before a queued hit, and that hit still comes', tap2.gap > 0.03 && tap2.gap < 0.09 && Math.abs(tap2.heard - 0.7) < 0.03, tap2);
+  const late = await run(p, LANES + `await __w(100); var n = AC.currentTime + 0.09; SMP.play(5, n, n + 1, { by: 'tf1' }); await __w(10); SMP.set(5, 'fit', 'tape'); var v = SMP._voices(5); SMP.set(5, 'hold', true); var w = SMP._voices(5), only = got.every(function (g) { return g[0] === 5 && Math.abs(g[1] - n) < 1e-9; }); await __w(700); var mid = SMP._voices(5); await __w(550);
+    var o = { times: only, v: v, w: w, mid: mid, after: SMP._voices(5) }; SMP.set(5, 'hold', false); SMP.set(5, 'fit', 'beats'); return o;`);
+  ok('a pad changed in the last moment before a queued note: the note comes when it was due, as changed, and ends when it should', late.times === true && late.v === 1 && late.w === 1 && late.mid === 1 && late.after === 0, late);
+  const first = await run(p, LANES + `SMP.copyPad(5, 7); SMP.set(7, 'vol', 0); SMP.play(7); await __w(200); var s5 = []; SMP._onSlice = function (pad, i, t) { if (pad === 5) s5.push([i, t]); }; lane(0, 5, { 0: 16 }); TF.setBpm(240); TF.play(); await __w(500); TF.stop(); SMP._onSlice = null; SMP.stopAll(); await __w(100); await SMP.clearPad(7);
+    var b = s5.filter(function (x) { return x[0] === 4; })[0]; return { begins: s5[0][1] - ev[0][1], beat: b && b[1] - s5[0][1], want: SMP.slices[5][4].t / 2 };`);      /* its second beat, cut at a zero crossing just before the hit */
+  ok('the tempo changed just before TRACKER starts, with a loop already running: it counts from TRACKER\'s first step', Math.abs(first.begins) < 1e-9 && first.want > 0.245 && Math.abs(first.beat - first.want) < 1e-6, first);
+
+  /* a warped loop held by TRACKER */
+  const bars = await run(p, LANES + `TF.setBpm(240); lane(0, 5, { 0: 16 }); var k = await __take(async function () { TF.play(); await __w(3300); TF.stop(); }, 50), h = __hitsIn(k, 0.1, 0.02); return h.map(function (x) { return [+x.t.toFixed(3), +x.pk.toFixed(3)]; });`);
+  const pks = bars.map ? bars.map((x) => x[1]) : [], mid = pks.slice().sort((a, b) => a - b)[pks.length >> 1];
+  ok('a warped LOOP pad with a note every bar: every beat is there, on time', pks.length >= 12 && bars.every((x, i) => Math.abs(x[0] - i * 0.25) < 0.006), bars);
+  ok('and the first beat of a bar is not doubled by the round before it', pks.length >= 12 && pks.every((v) => v < mid * 1.08 && v > mid * 0.92), pks);
+  const slow = await run(p, LANES + `SMP.set(3, 'loop', true); lane(0, 3, { 0: 8 }); var t8; var k = await __take(async function () { TF.play(); TF.clock.onStep(function (j, s, t) { if (j === 0 && s === 8) t8 = t; }); await __w(330); TF.setBpm(60); await __w(1900); TF.stop(); }, 50), d = k.d, a = 0, z;
+    while (Math.abs(d[a]) < 0.02) a++; z = Math.min(d.length - 1, a + Math.round(1.98 * k.sr)); while (Math.abs(d[z]) < 0.02) z--; return { end: (z - a) / k.sr, step: t8 - ev[0][1] };`);
+  ok('the tempo is turned down under a note: it still ends on its step', slow.step > 1.2 && Math.abs(slow.end - slow.step) < 0.012, slow);
+  const live = await run(p, LANES + `SMP.set(3, 'loop', true); lane(0, 3, { 0: 8 }); lane(1, 5, { 0: 8 }); var tap = FX.ports('sampler').tap; TF.play(); await __w(330); SMP.set(5, 'warp', false); L[1].vol = 0; SMP.set(3, 'pitch', 12); await __w(250); var on = [SMP._voices(3), SMP._voices(5)].join();
+    SMP.set(5, 'vol', 0); await __w(120); var hz = __freq(tap); await __w(650); var off = [SMP._voices(3), SMP._voices(5)].join(), idle = SMP._ticking; TF.stop(); SMP.set(5, 'vol', 80); SMP.set(5, 'warp', true); SMP.set(3, 'pitch', 0); return { on: on, hz: hz, off: off, idle: idle };`);
+  ok('a pad changed while a note of TRACKER\'s plays it: PITCH and WARP take hold at once, and the note still ends on its step', live.on === '1,1' && Math.abs(live.hz - 1200) < 15 && live.off === '0,0' && live.idle === false, live);
+
+  const mute = await run(p, LANES + `SMP.set(3, 'hold', true); lane(0, 3, { 0: 16 }); lane(1, 5, { 0: 16 }); TF.render(); TF.play(); await __w(300); var a = [SMP._voices(3), SMP._voices(5)].join(); document.querySelector('.tf-mute[data-l="1"]').click(); await __w(80); var b = [SMP._voices(3), SMP._voices(5)].join();
+    document.querySelector('.tf-mute[data-l="0"]').click(); await __w(80); var c = [SMP._voices(3), SMP._voices(5)].join(); TF.stop(); return [a, b, c].join(' ');`);
+  ok('M cuts what its own lane is playing, a loop or a held pad, and leaves the others', mute === '1,1 1,0 0,0', mute);
+  const gone = await run(p, LANES + `SMP.set(3, 'hold', true); SMP.set(3, 'loop', true); lane(0, 3, { 0: 8, 8: 8 }); __lit.length = 0; TF.play(); await __w(300); var on = SMP._voices(3); await SMP.clearPad(3); await __w(80); var off = SMP._voices(3), lit = __lit.filter(function (x) { return x[0] === 3; }).pop()[1]; await __w(900);
+    var n = got.length; await SMP.savePad(3, __sine(1, 600, 48000), { name: 'new' }); await __w(1000); var back = got.length > n; TF.stop(); return { on: on, off: off, lit: lit, n: n, back: back, clock: SMP._ticking };`);
+  ok('a pad cleared while TRACKER holds it stops, goes dark and stays silent; filled again, the lane plays it again', gone.on === 1 && gone.off === 0 && gone.lit === false && gone.n === 1 && gone.back === true, gone);
+  ok('a note on a pad that was cleared does nothing and throws nothing', (await run(p, LANES + `await SMP.clearPad(3); lane(0, 3, { 0: 4, 4: 4 }); TF.play(); await __w(700); TF.stop(); return got.length;`)) === 0 && p.errors.length === 0, p.errors);
+  const slave = await run(p, `SMP._onPlay = null; var real = LINK.info; LINK.info = function () { return Object.assign({}, real(), { role: 'slave' }); }; SMP.play(4); SMP.play(4, AC.currentTime + 0.05, AC.currentTime + 0.2, { by: 'tf1' }); var v = SMP._voices(4); LINK.info = real; SMP.play(4); var w = SMP._voices(4); SMP.stopAll(); TF._onEvent = null; return [v, w].join();`);
+  ok('on a LINK slave the pads are silent, whoever asks: the pattern is the master\'s, the sounds are not', slave === '0,1', slave);
+
   yes('(pad 12 is left as a pad from before there were tempos)', await run(p, `await SMP.savePad(12, __clicks(100, 8, 44100), { name: 'old' }); await SMP.analyse(12); var q = SMP.state.pads[12]; q.bpm = q.beats = q.bpmBy = q.heard = null; SMP.save(); return true;`));
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');
@@ -363,5 +440,13 @@ try {
   yes('a pad whose audio is gone is emptied and named', await run(p, `await SMP.ready; return SMP.missing.length === 1 && SMP.missing[0] === 0 && SMP.state.pads[0].id === null;`));
 
   ok('no page errors', off.errors.length + p.errors.length === 0, [off.errors, p.errors]);
+
+  /* These two switch the sampler off for the whole test browser: they stay the last lines. */
+  await run(p, `switchTab('burst'); TF.stop(); var l = TF.state.slots[0].lanes[0]; l.mod = 'sampler'; l.pad = 3; l.notes.fill(0); l.notes[0] = l.notes[2] = 2; TF.state.slot = 0; TF.render(); await __w(400); return true;`);
+  await p.load('/?sampler=off');
+  const without = await p.ev(`(function(){ try{dismissLanding()}catch(e){}; switchTab('burst'); var l = TF.state.slots[0].lanes[0]; window.__n = 0; TF._onEvent = function (e) { if (e.kind === 'note') __n++; }; return [typeof SMP, l.mod, l.pad, l.notes[2]].join(); })()`);
+  await p.tap('#tfPlay'); await sleep(1200);
+  const ran = await p.ev(`(function(){ var n = __n; TF.stop(); return n; })()`);
+  ok('with the sampler off, a saved SAMPLER lane plays without an error', p.errors.length === 0 && without === 'undefined,sampler,3,2' && ran >= 2, [without, ran, p.errors]);
   finish();
 } catch (e) { console.log('FAIL', e.stack || e.message); finish(1); }

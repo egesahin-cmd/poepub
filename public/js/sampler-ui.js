@@ -622,6 +622,7 @@ var SMPUI = (function () {
     build(); layout(); render(); recPaint();
     SMP.onChange(render);
     SMP.onHeard(function (i, on) { el.pad[i].classList.toggle('on', on); });
+    el.pad.forEach(function (b, i) { b.classList.toggle('on', SMP.lit(i)); });         /* TRACKER may have been playing them for a while */
     SMP.ready.then(function () {
       var gone = SMP.missing.map(function (i) { return two(i + 1); });
       if (gone.length) note(gone.length === 1 ? 'pad ' + gone[0] + ' lost its sound' : 'pads ' + gone.join(', ') + ' lost their sound', 8000);

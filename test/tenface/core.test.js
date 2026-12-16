@@ -72,7 +72,7 @@ test('saved modules: unknown ones dropped, a module used twice in a slot stays o
   const s = normalize(JSON.stringify({ slots: [{ lanes: [{ mod: 'multi' }, { mod: 'nope' }, { mod: 'multi' }, { mod: 'riser' }] }, { lanes: [{ mod: 'multi' }] }] }));
   assert.deepEqual(s.slots[0].lanes.map((l) => l.mod), ['multi', null, null, 'riser', null]);
   assert.equal(s.slots[1].lanes[0].mod, 'multi');
-  assert.deepEqual(MODS, ['voice', 'multi', 'birdbox', 'noise', 'riser']);
+  assert.deepEqual(MODS, ['voice', 'multi', 'birdbox', 'noise', 'riser', 'sampler']);
   const e = normalize('{"slots":[{"lanes":[{"env":{"a":-5,"d":9999,"s":50,"r":"x"}}]}]}').slots[0].lanes[0].env;
   assert.deepEqual(e, { a: 0, d: 2000, s: 50, r: 300 });
 });
@@ -99,4 +99,19 @@ test('packSlot gives LINK nested arrays only, and unpackSlot gives the same slot
   assert.ok(Array.isArray(p) && flat(p));
   assert.deepEqual(unpackSlot(p), s);
   assert.deepEqual(unpackSlot('junk'), defaults().slots[0]);
+});
+
+test('sampler lanes: pad is kept and clamped, several lanes may be SAMPLER, old saves load', () => {
+  const s = defaults(); s.slots[0].lanes[0].mod = 'sampler'; s.slots[0].lanes[0].pad = 6; s.slots[0].lanes[1].mod = 'sampler'; s.slots[0].lanes[1].pad = 99;
+  s.slots[0].lanes[2].mod = 'noise'; s.slots[0].lanes[3].mod = 'noise';
+  const n = normalize(serialize(s)).slots[0].lanes;
+  assert.equal(n[0].mod, 'sampler'); assert.equal(n[0].pad, 6); assert.equal(n[1].mod, 'sampler'); assert.equal(n[1].pad, 15);
+  assert.equal(n[2].mod, 'noise'); assert.equal(n[3].mod, null);                       /* one lane per module still holds for the others */
+  const old = JSON.parse(serialize(defaults())); old.slots.forEach((sl) => sl.lanes.forEach((l) => { delete l.pad; }));
+  assert.equal(normalize(JSON.stringify(old)).slots[0].lanes[0].pad, 0);
+  /* pad is not sent over LINK: the sampler is each phone's own */
+  assert.equal(TF._.packSlot(s.slots[0])[0].length, TF._.packSlot(defaults().slots[0])[0].length);
+  assert.equal(TF._.packSlot(s.slots[0])[0].length, 13);
+  const there = TF._.unpackSlot(TF._.packSlot(s.slots[0])).lanes;
+  assert.equal(there[0].mod, 'sampler'); assert.equal(there[0].pad, 0);
 });

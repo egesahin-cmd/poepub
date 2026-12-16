@@ -96,3 +96,16 @@
 .tf-envrow{margin:0 0 4px !important}
 .tf-env{width:100%;height:46px;display:block}
 .tf-env path{fill:none;stroke:var(--tf-mc);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+
+/* SAMPLER lanes: the pad keys, laid out as on the SAMPLER tab; filled = paper, empty = dashed and dim, chosen = blue */
+.tf-lbl.none:not(.open){opacity:.4}
+.tf-panel .tf-padrow{justify-content:flex-start;align-items:stretch;gap:14px}
+.tf-pads{display:grid;grid-template-columns:repeat(4,44px);grid-auto-rows:clamp(27px,4.4vh,36px);gap:4px;flex-shrink:0}
+.tf-pad{font-size:11px;padding:0;border:1px solid #000 !important;border-radius:3px;background:#f8f4eb !important}
+.tf-pad.none{border-style:dashed !important;background:transparent !important;color:rgba(0,0,0,.4) !important}
+.tf-pad.on{background:#2438c9 !important;border-color:#2438c9 !important;color:#ede7d4 !important}
+.tf-pad.on.none{background:transparent !important;color:#2438c9 !important}
+.tf-padside{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between}
+.tf-padname{font-size:12px;color:#2438c9;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tf-padname.none{color:rgba(0,0,0,.4)}
+.tf-padside .tf-row{margin:0}
