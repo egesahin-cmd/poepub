@@ -273,6 +273,10 @@ test('tempoMap: the beat runs on through a change of tempo without a jump', () =
   m.from(2, 90); assert.equal(m.bpm(1.9), 240); assert.equal(m.bpm(2), 90);   // the tempo at a moment
 });
 
+test('tempoMap: what is still to come can be asked for', () => {
+  const m = C.tempoMap(120); m.from(1, 90); m.from(2, 100);
+  assert.equal(m.next(0), 1); assert.equal(m.next(1), 2); assert.equal(m.next(2), Infinity); assert.equal(C.tempoMap(120).next(0), Infinity);
+});
 test('tempoMap fed by TRACKER keeps a loop on its steps through a sweep of 30 %', () => {
   const TF = require('../../public/js/tenface.js')._, s = TF.defaults(), ck = TF.makeClock(s, 1), m = C.tempoMap(120), steps = [];
   let last = 0, at = 4; s.bpm = 120;
@@ -287,6 +291,14 @@ test('tempoMap fed by TRACKER keeps a loop on its steps through a sweep of 30 %'
   const off = loop.slice(0, steps.length).map((t, i) => Math.abs(t - steps[i]));
   assert.ok(loop.length > 100 && s.bpm === 84);
   assert.ok(Math.max(...off) < 0.002, 'worst ' + Math.max(...off)); assert.ok(off[off.length - 1] < 1e-6, 'left over ' + off[off.length - 1]);
+});
+
+test('SMOOTH: the copy a pad wants is as long as tempo or SPEED says, and pitched by PITCH and FINE alone', () => {
+  const want = (o, master) => { const w = C.stretchOf(Object.assign(C.pad(), { fit: 'smooth' }, o), master); return [+w.f.toFixed(6), w.semis]; };
+  assert.deepEqual(want({ warp: true, bpm: 120, speed: 50 }, 90), [1.333333, 0]);          // warped: SPEED has no say
+  assert.deepEqual(want({ warp: true, bpm: null, speed: 50, pitch: 3 }, 90), [1, 3]);      // no tempo to follow: as it was recorded
+  assert.deepEqual(want({ speed: 80, bpm: 120, pitch: -12, fine: 50 }, 90), [1.25, -11.5]);
+  assert.deepEqual(want({ speed: 200 }, 90), [0.5, 0]);
 });
 
 test('a pad remembers that WARP has chosen BEATS for it once', () => {

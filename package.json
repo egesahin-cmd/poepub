@@ -12,7 +12,7 @@
     "test:tf": "node --test test/tenface/*.test.js",
     "test:tf:browser": "node test/tenface/audio.mjs && node test/tenface/ui.mjs",
     "test:smp": "node --test test/sampler/*.test.js",
-    "test:smp:browser": "node test/sampler/audio.mjs && node test/sampler/ui.mjs",
+    "test:smp:browser": "node test/sampler/audio.mjs && node test/sampler/ui.mjs && node test/sampler/smooth.mjs",
     "test:maths": "node --test test/maths/*.test.js",
     "test:maths:browser": "node test/maths/noise-mod.mjs"
   },

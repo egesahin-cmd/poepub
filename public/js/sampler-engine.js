@@ -47,12 +47,14 @@ var SMP = (function () {
   for (var i0 = 0; i0 < N; i0++) { buffers.push(null); revs.push(null); onsets.push(null); slices.push(null); voices.push([]); litN.push(0); waking.push(0); }
 
   function fire(list, a, b) { for (var i = 0; i < list.length; i++) { try { list[i](a, b); } catch (e) {} } }
-  function changed() { fire(changeCbs); }
+  /* rest: ms until SMOOTH's copies are made anew (see tend); at once after anything that is not a knob */
+  function changed(rest) { tend(rest == null ? REST : rest); fire(changeCbs); }
   /* The bus volume's one home is the inline global smpBusVol (the mixer reads it before this file
      exists); the saved settings carry a copy. */
   function busVol() { return typeof smpBusVol === 'number' ? smpBusVol : state.bus.vol; }
   function save() { state.bus.vol = busVol(); SMPS.saveState(state); }
   function noop() {}
+  function led() { return typeof LINK !== 'undefined' && LINK.info().role === 'slave'; }
   function now() { return typeof AC !== 'undefined' && AC ? AC.currentTime : 0; }
   function ahead() { return document.hidden ? 2 : 0.1; }      /* how far ahead the clock below works, as TRACKER's does */
 
@@ -86,7 +88,7 @@ var SMP = (function () {
       if (!revs[k]) makeRev(k);
     }
     for (var h = 0; h < N; h++) if (buffers[h] && buffers.indexOf(buffers[h]) === h) hear(buffers[h]);
-    changed();
+    changed(0);
   }
 
   /* ── listening ──
@@ -135,7 +137,7 @@ var SMP = (function () {
         carve(i); refit(i);
       }
       if (judged) save();
-      changed();
+      changed(0);
     });
     return h.done;
   }
@@ -166,7 +168,7 @@ var SMP = (function () {
     if (!buffers[pad] || !isFinite(+bpm) || !(+bpm > 0)) return;
     p.bpm = Math.max(20, Math.min(999, +bpm)); p.bpmBy = 'hand';
     judge(pad); carve(pad); refit(pad);
-    save(); changed();
+    save(); changed(0);
   }
 
   /* S and E as the engine uses them: inside the sound, E after S. */
@@ -184,6 +186,113 @@ var SMP = (function () {
     return out;
   }
   function makeRev(pad) { var sp = span(buffers[pad], state.pads[pad]); revs[pad] = reversed(buffers[pad], sp.s, sp.e); }
+
+  /* ── SMOOTH: a stretched copy ──
+     A pad with FIT SMOOTH plays a copy of S..E that already has the wanted length and pitch (SMPC.stretchOf).
+     Copies are made in a Worker (sampler-stretch.js), one after the other. A pad gets a new one when what it
+     depends on has been left alone for 400 ms. Until that is there it plays what it has, its last copy or the
+     sound itself, at the speed that gives it the wanted length: on the beat, and for that moment off in pitch.
+     Where there can be no copy, for want of memory or because the Worker would not start, the pad plays as
+     with BEATS. */
+  var REST = 400, TAIL = 0.02;                /* TAIL: the seconds a copy runs on past E, for the fade into the next round */
+  var HAIR = 0.001;                           /* a length nearer than this to its own is left to the speed: 2 cents */
+  var able = typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined', proven = false;        /* can it be done here; has it been */
+  var copies = [], asks = [];                 /* per pad: the copy { buf, key, of, s, e, rev, f }, or null; and which it should have { key, of, t }, with why it has none: full = 'room' or 'phone' */
+  var loom = null, woven = null, row = Promise.resolve();
+  for (var i1 = 0; i1 < N; i1++) { copies.push(null); asks.push({ key: '', of: null, full: '', t: 0 }); }
+  function smooth(pad, p) { return p.fit === 'smooth' && able && !asks[pad].full; }
+  /* The copy a pad with the settings p should have; null when the sound as it is will do. */
+  function copyFor(pad, p) {
+    var b = buffers[pad], w, sp;
+    if (!b || !able || p.fit !== 'smooth') return null;
+    w = SMPC.stretchOf(p, master());
+    if (Math.abs(w.f - 1) < HAIR && !w.semis) return null;
+    sp = span(b, p);
+    w.of = b; w.s = sp.s; w.e = sp.e; w.rev = p.rev; w.loop = p.loop;
+    w.len = Math.max(1, Math.round((sp.e - sp.s) * w.f * b.sampleRate)); w.tail = Math.round(TAIL * b.sampleRate);
+    w.key = [w.s, w.e, w.rev, w.loop, w.f, w.semis].join();
+    return w;
+  }
+  function same(a, b) { return !!a && !!b && a.of === b.of && a.key === b.key; }
+  function roomFor(pad, w) {                                 /* the copy it has now would make way */
+    var c = copies[pad], n;
+    copies[pad] = null; n = mem(); copies[pad] = c;
+    return n + SMPC.memBytes(w.len + w.tail, w.of.numberOfChannels) <= SMPC.LIM.mem;
+  }
+  /* After every change: which pads need another copy? None on a phone that follows another in LINK: its pads
+     are not played. */
+  function tend(rest) {
+    if (led()) return;
+    for (var i = 0; i < N; i++) {
+      var w = copyFor(i, state.pads[i]), a = asks[i];
+      if (copies[i] && copies[i].of !== buffers[i]) copies[i] = null;      /* the pad holds another sound now */
+      if (a.full !== 'room' && (w ? same(w, a) : !a.key)) continue;        /* nothing new; what the phone could not make is not tried twice */
+      a.key = w ? w.key : ''; a.of = w && w.of; a.full = a.full && w && !roomFor(i, w) ? 'room' : '';
+      if (a.full) continue;                                  /* there is still no room for it */
+      clearTimeout(a.t); a.t = setTimeout(render, rest, i);
+    }
+  }
+  if (typeof LINK !== 'undefined') LINK.on(function () { tend(REST); });               /* the room has ended: what was left is made up for */
+  function render(pad) {
+    return (row = row.then(function () { return weave(pad); })
+      .then(null, function () { return none(pad, 'phone'); })                         /* it had no memory for it after all */
+      .then(null, function () { return null; }));
+  }
+  function weave(pad) {
+    var w = copyFor(pad, state.pads[pad]), i;
+    if (led()) { asks[pad].key = ''; return null; }          /* asked for before the phone joined: still owed */
+    if (!w) return land(pad, null);
+    if (asks[pad].full === 'phone' && same(w, asks[pad])) return null;
+    if (same(copies[pad], w)) return copies[pad].buf;
+    for (i = 0; i < N; i++) if (same(copies[i], w)) return land(pad, copies[i]);             /* another pad has the very same */
+    if (!roomFor(pad, w)) return none(pad, 'room');
+    return stretch(w, w.rev ? revs[pad] : w.of).then(function (chans) {
+      if (!chans && !proven) { able = false; for (i = 0; i < N; i++) if (state.pads[i].fit === 'smooth') land(i, null, true); return null; }
+      proven = true;
+      if (!same(w, copyFor(pad, state.pads[pad]))) return null;                              /* changed meanwhile: another is on its way */
+      if (!chans) return none(pad, 'phone');                 /* it has worked before: no memory for this one, most likely */
+      if (!roomFor(pad, w)) return none(pad, 'room');
+      w.buf = new AudioBuffer({ length: w.len + w.tail, numberOfChannels: chans.length, sampleRate: w.of.sampleRate });
+      chans.forEach(function (x, c) { w.buf.copyToChannel(x, c); });
+      return land(pad, w);
+    });
+  }
+  function none(pad, why) { asks[pad].full = why; return land(pad, null, true); }
+  /* From now on the pad plays this copy, or none. Its running loops go over to it where they are; one that was
+     started the other way round (REV) plays on as it is. */
+  function land(pad, c, over) {
+    var p = state.pads[pad];
+    copies[pad] = c;
+    running(pad).forEach(function (v) {
+      var q = planOf(pad, v.r, v.r0);
+      if (v.rev === p.rev && (over || (q ? q.buf : p.rev ? revs[pad] : buffers[pad]) !== (v.plan ? v.plan.buf : v.src.buffer))) again(v);
+    });
+    changed();
+    return c && c.buf;
+  }
+  /* S..E of x, or all of it when it is the reversed copy, through the Worker: its channels, or null. */
+  function stretch(w, x) {
+    var sr = x.sampleRate, i0 = w.rev ? 0 : Math.round(w.s * sr), i1 = w.rev ? x.length : Math.max(i0 + 1, Math.round(w.e * sr)), ch = [];
+    for (var c = 0; c < x.numberOfChannels; c++) ch.push(x.getChannelData(c).slice(i0, i1));
+    return new Promise(function (done) {
+      woven = done;
+      try {
+        if (!loom) {
+          loom = new Worker('js/sampler-stretch.js');
+          loom.onmessage = function (e) { woven(e.data && e.data.chans); };
+          loom.onerror = function (e) { e.preventDefault(); woven(null); };
+        }
+        loom.postMessage({ chans: ch, sr: sr, len: w.len, tail: w.tail, semis: w.semis, loop: w.loop }, ch.map(function (a) { return a.buffer; }));
+      } catch (e) { done(null); }
+    });
+  }
+  /* What a SMOOTH pad has to play from: the buffer, where S is in it, and how many times longer than the sound it is.
+     A copy serves as long as S and E are inside what it was made from. */
+  function source(pad) {
+    var p = state.pads[pad], b = buffers[pad], sp = span(b, p), c = copyFor(pad, p) && copies[pad];
+    if (c && c.of === b && c.rev === p.rev && sp.s > c.s - 1e-6 && sp.e < c.e + 1e-6) return { buf: c.buf, from: (p.rev ? c.e - sp.e : sp.s - c.s) * c.f, f: c.f, copy: true };
+    return { buf: p.rev ? revs[pad] : b, from: p.rev ? 0 : sp.s, f: 1 };
+  }
 
   /* ── graph ── */
   function graph() {
@@ -419,28 +528,39 @@ var SMP = (function () {
        FIT beats  its slices, each put where it belongs at the new tempo (WARP) or speed (SPEED), at its
                   own pitch. With nothing to fit, or a single hit to cut, it plays as TAPE does.
        FIT tape   with WARP: one piece, as fast as the master is against the pad.
+       FIT smooth the same, from a copy that has the right length already; with SPEED too.
        LOOP       with WARP: whatever the pieces, the loop is a whole number of the master's beats and is
                   started again at each boundary. A loop left to itself drifts.
      list  the pieces { pos, from, dur, soft }: pos in beats (warp) or in seconds of the sound, from and
            dur in seconds of `buf`. soft: the sound runs on across the cut before it.
-     turn  the length of a loop in the unit of pos; 0 = played once. */
+     turn  the length of a loop in the unit of pos; 0 = played once.
+     tape  its length goes with its speed. f: how many times longer than the sound `buf` is (SMOOTH). */
   function planOf(pad, r, r0) {
     var p = state.pads[pad], b = buffers[pad], sp = span(b, p), len = sp.e - sp.s, warp = p.warp && p.bpm > 0, tape = p.fit === 'tape';
+    /* Coming round to S is a hit when one sits there, else the sound is taken to run on. SMOOTH's copy always
+       does: it is made as a loop, so what comes after E in it is S again. */
+    var runs = p.rev || !(onsets[pad] || []).some(function (t) { return Math.abs(t - sp.s) < SMPC.HIT.gap; });
+    if (smooth(pad, p)) {
+      if (!copyFor(pad, p) && !warp) return null;            /* at its own tempo it is the sound itself, but the master may move */
+      var x = source(pad);
+      return { buf: x.buf, list: [{ pos: 0, from: x.from, dur: len * x.f, soft: x.copy || runs }], warp: warp, tape: true, f: x.f, bpm: warp ? p.bpm : 60, len: len, turn: turnOf(p, len, r, warp, true) };
+    }
     var cut = !tape && slices[pad] && slices[pad].length > 1 ? slices[pad] : null;
     if (warp ? !cut && !tape && !p.loop : !cut || (speedOf(p) === 100 && r === 1 && r0 === 1)) return null;
     if (!cut) cut = [{ t: 0, dur: len }];
     if (p.rev) { if (!revs[pad]) makeRev(pad); cut = SMPC.mirror(cut, len); }
     var list = cut.map(function (x) { return { pos: warp ? SMPC.beatOf(x.t, p.bpm) : x.t, from: p.rev ? x.t : sp.s + x.t, dur: x.dur, soft: !!x.soft }; });
-    /* coming round to S is a hit when one sits there, else the sound is taken to run on */
-    if (!p.rev) list[0].soft = !(onsets[pad] || []).some(function (t) { return Math.abs(t - sp.s) < SMPC.HIT.gap; });
-    return { buf: p.rev ? revs[pad] : b, list: list, warp: warp, tape: warp && tape, bpm: p.bpm, len: len, turn: turnOf(p, len, r, warp) };
+    list[0].soft = runs;
+    return { buf: p.rev ? revs[pad] : b, list: list, warp: warp, tape: warp && tape, f: 1, bpm: warp ? p.bpm : 60, len: len, turn: turnOf(p, len, r, warp, tape) };
   }
   function speedOf(p) { return p.warp ? 100 : p.speed; }      /* WARP on and no tempo to follow: as it was recorded */
   /* TAPE is shorter when it is pitched up, so it comes round sooner: still on a beat. */
-  function turnOf(p, len, r, warp) { return !p.loop ? 0 : warp ? SMPC.loopBeats(p.fit === 'tape' ? len / r : len, p.bpm) : len; }
+  function turnOf(p, len, r, warp, tape) { if (tape) len /= r; return !p.loop ? 0 : warp ? SMPC.loopBeats(len, p.bpm) : len; }
+  /* The speed a pad's pitch asks for, `tune` (a TRACKER lane's) included. PITCH and FINE are in SMOOTH's copy already. */
+  function pitchOf(pad, tune) { var p = state.pads[pad]; return smooth(pad, p) ? SMPC.rate(tune, 0) : SMPC.rate(p.pitch + tune, p.fine); }
   function rateOf(pad) {
-    var p = state.pads[pad], r = SMPC.rate(p.pitch, p.fine), q = buffers[pad] && planOf(pad, r, r);
-    return q && q.tape ? r * SMPC.tapeRate(master(), p.bpm) : r;
+    var r = pitchOf(pad, 0), q = buffers[pad] && planOf(pad, r, r);
+    return q && q.tape ? r * q.f * SMPC.tapeRate(q.warp ? master() : 0.6 * speedOf(state.pads[pad]), q.bpm) : r;
   }
 
   /* ── pieces ──
@@ -466,8 +586,10 @@ var SMP = (function () {
   }
   function piece(v, i, at, t) {
     var q = v.plan, e = q.list[i], next = i + 1 < q.list.length ? q.list[i + 1].soft : q.turn > 0 && q.list[0].soft;
-    var k = q.tape ? SMPC.tapeRate(v.map.bpm(at), q.bpm) : 1, when = Math.max(at, t);
-    var miss = t - at > LATE ? played(v, at, t) * k : 0;      /* the page was held up: join the sound where it would be */
+    var when = Math.max(at, t), k = q.tape ? q.f * SMPC.tapeRate(v.map.bpm(when), q.bpm) : 1, miss = 0;
+    /* The page was held up, or a loop takes up a new shape (then to the sample): join the sound where it would
+       be by now, whatever the tempo has done on the way. */
+    if (t - at > (v.joins && !v.last ? 1e-4 : LATE)) miss = played(v, at, t) * (q.tape ? q.f * SMPC.tapeRate((v.map.beat(t) - v.map.beat(at)) / (t - at) * 60, q.bpm) : 1);
     if (miss && e.dur - miss < 0.01) return;
     var c = AC, src = c.createBufferSource(), g = c.createGain(), r = v.r * k, r1 = rateAt(v, when) * k, glides = Math.abs(r1 / r - 1) > 1e-4;
     var tail = next ? Math.max(0, Math.min(FADE * r, q.buf.duration - e.from - e.dur)) : 0, dur = e.dur - miss + tail;
@@ -486,6 +608,8 @@ var SMP = (function () {
     v.hot = false;
     v.live.push(pc); v.last = pc;
     over(v, pc);
+    /* a new tempo takes hold a moment after it is told: one that is on its way, this source has not heard of */
+    if (q.tape) for (var n = v.map.next(pc.from); n < Infinity; n = v.map.next(n)) follow(v, n, v.r);
     src.onended = function () { lose(v, pc); };
     if (api._onSlice) api._onSlice(v.pad, i, at + d);
   }
@@ -500,7 +624,7 @@ var SMP = (function () {
     v.live.forEach(function (pc) { var a = Math.max(t, pc.from); pc.left -= played(v, pc.from, a) * pc.k; pc.from = a; });
     v.r0 *= r / v.r; v.r = r;
     v.live.forEach(function (pc) {
-      if (v.plan.tape) pc.k = SMPC.tapeRate(v.map.bpm(pc.from), v.plan.bpm);
+      if (v.plan.tape) pc.k = v.plan.f * SMPC.tapeRate(v.map.bpm(pc.from), v.plan.bpm);
       pc.src.playbackRate.setTargetAtTime(r * pc.k, pc.from, Math.abs(rateAt(v, pc.from) / r - 1) > 0.002 ? v.tau : 0.002);
       if (pc === v.last) over(v, pc);                        /* one that has been cut short by the next keeps its end */
     });
@@ -513,7 +637,7 @@ var SMP = (function () {
     if (!v.last) return;                                     /* not begun */
     top += Math.max(1, Math.round(v.map.beat(v.last.end) - top));
     while (v.map.time(top) < t + 0.02) top++;
-    v.b0 = top; v.turns = 0; q.turn = turnOf(p, q.len, v.r, true);
+    v.b0 = top; v.turns = 0; q.turn = turnOf(p, q.len, v.r, true, true);
   }
   /* Its last piece is on its way: the voice ends with it, unless something ends it sooner. */
   function finish(v) {
@@ -564,15 +688,18 @@ var SMP = (function () {
   function place(v, t) {
     var q = v.plan, u;
     if (!q) return { beats: null, sec: (v.run + played(v, v.tq, t)) % v.len };
-    u = (v.map.beat(t) - v.b0) % q.turn;
-    return { beats: q.warp ? u : null, sec: q.warp ? u * 60 / q.bpm * (q.tape ? v.r : 1) : u };
+    u = ((v.map.beat(t) - v.b0) % q.turn + q.turn) % q.turn;       /* b0 may be still to come: see round() */
+    return { beats: q.warp ? u : null, sec: u * 60 / q.bpm * (q.tape ? v.r : 1) };
   }
   /* A running loop takes up a new shape (WARP, FIT, SPEED, another S, E or tempo) without starting over:
-     it keeps its place in the bar if it had one, else its place in the sound. */
+     it keeps its place in the bar if it had one, else its place in the sound. The new one is made a moment
+     ahead: begun late, it would be off the beat until the loop comes round. */
+  var JOIN = 0.02;
   function again(v) {
-    var o = { vol: v.vol, tune: v.tune, by: v.by }, off = v.off != null ? beat.time(v.off) : v.relAt;
-    if (unborn(v)) { undo(v); start(v.pad, v.at, off, o); return; }                  /* not begun: it is made anew, for the same moment */
-    o.was = v; start(v.pad, null, off, o);
+    var o = { vol: v.vol, tune: v.tune, by: v.by }, off = v.off != null ? beat.time(v.off) : v.relAt, at = now() + JOIN;
+    if (unborn(v)) { at = v.at; undo(v); }                   /* not begun: it is made anew, for the same moment */
+    if (at !== v.at || v.joins) o.was = v;
+    start(v.pad, at, off, o);
   }
 
   function start(pad, t, tOff, o) {
@@ -593,20 +720,20 @@ var SMP = (function () {
     vg.connect(st.lp);
 
     /* pitch: the rate, and the glide into it from BEND semitones away */
-    var tune = o.tune || 0, r = SMPC.rate(p.pitch + tune, p.fine), r0 = was ? r : r * Math.pow(2, p.bend / 12), tau = SMPC.bendMs(p.bendT) / 3000;
+    var tune = o.tune || 0, r = pitchOf(pad, tune), r0 = was ? r : r * Math.pow(2, p.bend / 12), tau = SMPC.bendMs(p.bendT) / 3000;
     var plan = planOf(pad, r, r0), src = plan ? c.createConstantSource() : c.createBufferSource();
     var v = { pad: pad, src: src, vg: vg, at: at, until: Infinity, cap: Infinity, shut: Infinity, out: Infinity, by: o.by || null, lit: false, dead: false, loop: p.loop,
-              hold: p.hold, latch: latch, rev: p.rev, tune: tune, vol: o.vol, off: null, relAt: null, r: r, r0: r0, tau: tau,
+              hold: p.hold, latch: latch, rev: p.rev, tune: tune, vol: o.vol, joins: !!was, off: null, relAt: null, r: r, r0: r0, tau: tau,
               plan: plan, live: [], last: null, done: false, i: 0, turns: 0, hot: at === t0 && !was,   /* a row of pieces: what has been started */
               run: was ? Math.max(0, was.sec % dur) : 0, tq: at, len: dur };                     /* one source: how far it had got at tq */
 
     /* how long it sounds: a loop until it is stopped, anything else until E */
-    var fin = at + SMPC.lasts(dur, r, r0, tau);
+    var fin = at + SMPC.lasts(dur, r, r0, tau), per = plan && plan.tape ? r : 1;
     if (plan) {
       v.map = plan.warp ? beat : SMPC.tempoMap(0.6 * speedOf(p));                   /* SPEED: seconds of the sound as beats, 60 bpm at 100 % */
       v.b0 = v.map.beat(at);
-      if (was) v.b0 -= plan.warp ? (was.beats != null ? was.beats : SMPC.beatOf(was.sec, p.bpm) / (plan.tape ? r : 1)) : was.sec % dur;
-      fin = v.map.time(v.b0 + (plan.warp ? SMPC.beatOf(dur, p.bpm) / (plan.tape ? r : 1) : dur));
+      if (was) v.b0 -= !plan.warp ? was.sec % dur / per : was.beats != null ? was.beats : SMPC.beatOf(was.sec, p.bpm) / per;
+      fin = v.map.time(v.b0 + (plan.warp ? SMPC.beatOf(dur, p.bpm) : dur) / per);
     }
     if (p.loop) fin = Infinity;
     /* the fade into E: 5 ms, or earlier when the length is only an estimate (the browser applies a
@@ -650,7 +777,7 @@ var SMP = (function () {
     queueLight(v);
     if ((p.hold || p.loop) && tOff != null) { v.off = beat.beat(Math.max(tOff, at)); due(v, t0); }
     if (next < Infinity) end(v, next, CUT);
-    if (plan) advance(v, t0);
+    if (plan) advance(v, was ? at : t0);
     if (plan || v.off != null) wind();
     if (api._onPlay && !was) api._onPlay(pad, at);
   }
@@ -659,7 +786,7 @@ var SMP = (function () {
      o: { vol: 0..100, tune: semitones, by: who it is from, for stopBy; a finger gives none }, all optional. */
   function play(pad, t, tOff, o) {
     if (!(pad >= 0 && pad < N) || !buffers[pad]) return;
-    if (typeof LINK !== 'undefined' && LINK.info().role === 'slave') return;         /* its TRACKER runs on the master's patterns; the sampler is not mirrored */
+    if (led()) return;                                       /* its TRACKER runs on the master's patterns; the sampler is not mirrored */
     o = o || {};
     var c = getAC();
     /* A hit for a given time keeps it: the clock it is given in stands still until the audio is back. */
@@ -710,7 +837,7 @@ var SMP = (function () {
   function mem(without) {
     var seen = [], n = 0;
     function count(b) { if (b && seen.indexOf(b) < 0) { seen.push(b); n += bytesOf(b); } }
-    for (var i = 0; i < N; i++) if (i !== without) { count(buffers[i]); count(revs[i]); }    /* a REV pad holds its reversed copy too */
+    for (var i = 0; i < N; i++) if (i !== without) { count(buffers[i]); count(revs[i]); count(copies[i] && copies[i].buf); }    /* a REV pad holds its reversed copy too, a SMOOTH one its stretched copy */
     return n;
   }
   function used(id, except) { for (var i = 0; i < N; i++) if (i !== except && state.pads[i].id === id) return true; return false; }
@@ -755,13 +882,13 @@ var SMP = (function () {
     var old = state.pads[to].id;
     silence(to);
     state.pads[to] = SMPC.normPad(JSON.parse(JSON.stringify(state.pads[from])));
-    buffers[to] = buffers[from]; revs[to] = revs[from]; onsets[to] = onsets[from]; slices[to] = slices[from];
+    buffers[to] = buffers[from]; revs[to] = revs[from]; onsets[to] = onsets[from]; slices[to] = slices[from]; copies[to] = copies[from];
     applyStrip(to, true);
-    save(); changed();
+    save(); changed(0);
     return forget(old, to);
   }
   /* Write one field of a pad: normalised, applied to what is sounding, saved.
-     Returns { ok: true }, or { ok: false, why: 'mem' } when REV's copy would not fit (nothing changes). */
+     Returns { ok: true }, or { ok: false, why: 'mem' } when REV's or SMOOTH's copy would not fit (nothing changes). */
   function set(pad, key, value) {
     var p = state.pads[pad], b = buffers[pad], next = {}, k;
     for (k in p) next[k] = p[k];
@@ -779,6 +906,8 @@ var SMP = (function () {
       var sp = span(b, next);
       if (mem() + SMPC.memBytes(Math.round((sp.e - sp.s) * b.sampleRate), b.numberOfChannels) > SMPC.LIM.mem) return { ok: false, why: 'mem' };
     }
+    var copy = next.fit !== p.fit && copyFor(pad, next);
+    if (copy && !roomFor(pad, copy)) return { ok: false, why: 'mem' };
     for (k in next) p[k] = next[k];
     if (b && moved && onsets[pad]) { judge(pad); carve(pad); }
     if (!p.rev) revs[pad] = null;
@@ -786,19 +915,19 @@ var SMP = (function () {
     if (key === 'vol' || key === 'tone') applyStrip(pad);
     var t = now(), tuned = key === 'pitch' || key === 'fine';
     if (mode || shape || tuned || key === 'speed') running(pad).forEach(function (v) {   /* only a loop, which would otherwise go on as it was */
-      var r = SMPC.rate(p.pitch + v.tune, p.fine), q = v.plan;
+      var r = pitchOf(pad, v.tune), q = v.plan;
       if (unborn(v)) { again(v); return; }
       if (mode) { end(v, t, CUT); return; }                  /* HOLD or LOOP changed under it: nothing is left that would stop it */
       if (q ? shape : planOf(pad, r, r)) { again(v); return; }
       if (q) {
-        if (tuned) { follow(v, t, r); if (q.tape) round(v, t, p); }
-        else if (!q.warp) v.map.from(t + 0.1, 0.6 * speedOf(p));
+        if (tuned) { if (r !== v.r) { follow(v, t, r); if (q.tape) round(v, t, p); } }
+        else if (!q.warp) { v.map.from(t + 0.1, 0.6 * speedOf(p)); if (q.tape) follow(v, t + 0.1, r); }
         return;
       }
       if (moved && !v.rev) { v.src.loopStart = p.s; v.src.loopEnd = p.e; v.len = p.e - p.s; }
       if (tuned) { v.run += played(v, v.tq, t); v.tq = t; v.r0 *= r / v.r; v.r = r; v.src.playbackRate.setTargetAtTime(r, t, 0.01); }
     });
-    save(); changed();
+    save(); changed(typeof value === 'boolean' || key === 'fit' ? 0 : REST);
     return { ok: true };
   }
 
@@ -1021,11 +1150,19 @@ var SMP = (function () {
     play: play, release: release, stopAll: stopAll, stopBy: stopBy, audition: audition,
     savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus, setRatio: setRatio, ratioBuild: ratioBuild,
     save: save, backup: backup, restore: restore,
+    /* can this phone do it; is the copy a pad should have still to come; is there no room for it; have it made (its buffer, or null) */
+    smooth: {
+      get ready() { return able; },
+      busy: function (pad) { var w = copyFor(pad, state.pads[pad]); return !!w && !asks[pad].full && !same(w, copies[pad]); },
+      full: function (pad) { return !!asks[pad].full; },
+      render: render
+    },
     onHeard: function (cb) { heardCbs.push(cb); },
     lit: function (pad) { return litN[pad] > 0; },           /* is it heard right now */
     onChange: function (cb) { changeCbs.push(cb); },
     mem: function () { return mem(); },
     _rev: function (pad) { return revs[pad] || null; },
+    _smoothBuf: function (pad) { return copies[pad] ? copies[pad].buf : null; },
     _voices: function (pad) { var t = now(); return voices[pad].filter(function (v) { return !v.dead && v.until > t; }).length; },
     _onPlay: null,
     /* tests: cb(pad, which piece, its time) for every piece started; the rate the pad's next source would get; is the clock running */

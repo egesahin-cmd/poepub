@@ -336,12 +336,12 @@ var SMPUI = (function () {
     time: function (pad, p) {
       var warp = h('button', 'smp-skey smp-time-warp', 'WARP'), num = h('span', 'smp-time-bpm'), unit = h('small', '', 'BPM'), beats = h('span', 'smp-cap smp-time-beats');
       var half = h('button', 'smp-skey smp-time-half', String.fromCharCode(247) + '2'), dbl = h('button', 'smp-skey smp-time-dbl', String.fromCharCode(215) + '2');
-      var seg = h('span', 'smp-seg'), speed = h('div', 'smp-time-speed'), why = h('span', 'smp-time-why'), fits = [['tape', 'TAPE'], ['beats', 'BEATS']].map(function (f) {
+      var seg = h('span', 'smp-seg'), speed = h('div', 'smp-time-speed'), cap = h('span', 'smp-time-lab', 'SPEED'), why = h('span', 'smp-time-why'), fits = [['tape', 'TAPE'], ['beats', 'BEATS'], ['smooth', 'SMOOTH']].map(function (f) {
         var b = h('button', 'smp-skey smp-fit', f[1]);
         b.dataset.k = f[0]; seg.appendChild(b);
-        b.addEventListener('click', function () { SMP.set(pad, 'fit', f[0]); });
+        b.addEventListener('click', function () { var r = SMP.set(pad, 'fit', f[0]); if (r && r.ok === false) note(FULL); });   /* SMOOTH keeps a stretched copy */
         return b;
-      });
+      }), sm = fits[2], could = SMP.smooth.ready;
       num.id = 'smpPadBpm';
       /* opened and left as it was: the tempo heard is finer than the one decimal shown, and stays */
       function type(v) { var b = st().pads[pad].bpm; if (b == null || v.toFixed(1) !== b.toFixed(1)) SMP.setBpm(pad, v); render(); }
@@ -349,7 +349,7 @@ var SMPUI = (function () {
       warp.addEventListener('click', function () { flip('warp'); });
       half.addEventListener('click', function () { SMP.setBpm(pad, st().pads[pad].bpm / 2); });
       dbl.addEventListener('click', function () { SMP.setBpm(pad, st().pads[pad].bpm * 2); });
-      add(speed, add(h('span', 'smp-cap'), h('span', '', 'SPEED'), why));
+      add(speed, add(h('span', 'smp-cap'), cap, why));
       var k = FX.knob(speed, { value: p.speed, min: 50, max: 200, readout: 'always', cls: 'smk',
         onchange: function (v) { if (v !== st().pads[pad].speed) SMP.set(pad, 'speed', v); } });
       add(el.body, add(h('div', 'smp-time'), add(h('div', 'smp-tline'), warp, num, unit, half, dbl, h('span', 'smp-sp'), beats), add(h('div', 'smp-tline'), seg, h('span', 'smp-sp'), speed)));
@@ -361,7 +361,14 @@ var SMPUI = (function () {
         warp.classList.toggle('on', q.warp);
         half.classList.toggle('smp-idle', !has || q.bpm < 40); dbl.classList.toggle('smp-idle', !has || q.bpm > 499.5);
         half.classList.toggle('hint', off < SMPC.T.hintLo); dbl.classList.toggle('hint', off > SMPC.T.hintHi);   /* the one that brings it nearer the master */
-        fits.forEach(function (b) { b.classList.toggle('on', b.dataset.k === q.fit); });
+        /* SMOOTH: … while its copy is on the way. Where it cannot run there is no such key, and the pad plays as BEATS. */
+        var can = SMP.smooth.ready, fit = q.fit === 'smooth' && !can ? 'beats' : q.fit;
+        if (!can && sm.parentNode) seg.removeChild(sm); else if (can && !sm.parentNode) seg.appendChild(sm);
+        if (could && !can) note('SMOOTH does not run here. The pad plays as BEATS');
+        could = can;
+        sm.textContent = SMP.smooth.busy(pad) ? DOTS : 'SMOOTH';
+        fits.forEach(function (b) { b.classList.toggle('on', b.dataset.k === fit); });
+        cap.textContent = SMP.smooth.full(pad) ? 'MEMORY FULL' : 'SPEED';               /* no room for the copy: as BEATS too, until there is */
         var dead = q.warp ? (has ? 'tempo sets it' : 'no tempo: as recorded') : q.fit === 'tape' ? 'tape: pitch sets it' : '';
         speed.classList.toggle('dim', !!dead); why.textContent = dead || q.speed + ' %';
         k.set(q.speed);

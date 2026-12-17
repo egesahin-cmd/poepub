@@ -336,6 +336,8 @@ var SMPC = (function () {
   function tapeRate(master, padBpm) { return master / padBpm; }
   function beatOf(sec, padBpm) { return sec * padBpm / 60; }
   function stepTime(prevT, dBeats, master) { return prevT + dBeats * 60 / master; }
+  /* What SMOOTH plays is a copy of the sound: f times as long, and semis away from it, whatever the length. */
+  function stretchOf(p, master) { return { f: !p.warp ? 100 / p.speed : p.bpm > 0 ? p.bpm / master : 1, semis: p.pitch + p.fine / 100 }; }
   /* A warped loop comes round after a whole number of the master's beats. */
   function loopBeats(sec, padBpm) { return Math.max(1, Math.round(beatOf(sec, padBpm))); }
   /* The beat as the audio clock goes by: stretches of even tempo, each taking up the count where the one
@@ -349,6 +351,8 @@ var SMPC = (function () {
       beat: beat,
       bpm: function (t) { return holds('t', t).bpm; },
       time: function (b) { var s = holds('b', b); return stepTime(s.t, b - s.b, s.bpm); },
+      /* When it changes next after t, if that is known by now; else Infinity. */
+      next: function (t) { for (var i = 0; i < seg.length; i++) if (seg[i].t > t) return seg[i].t; return Infinity; },
       /* From t on the tempo is bpm; a change that was still to come after t is dropped. */
       from: function (t, bpm) {
         var b = beat(t);
@@ -511,7 +515,7 @@ var SMPC = (function () {
     pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     HIT: HIT, onsets: onsets, mono: mono, slices: slices, zeroCuts: zeroCuts, mirror: mirror,
-    tapeRate: tapeRate, beatOf: beatOf, stepTime: stepTime, loopBeats: loopBeats, tempoMap: tempoMap,
+    tapeRate: tapeRate, beatOf: beatOf, stepTime: stepTime, loopBeats: loopBeats, stretchOf: stretchOf, tempoMap: tempoMap,
     T: T, lengthVotes: lengthVotes, fold: fold, nameBpm: nameBpm, beatsOf: beatsOf, verdict: verdict,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
     EQ: EQ, ratioFreqs: ratioFreqs,
