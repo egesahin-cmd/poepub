@@ -179,8 +179,8 @@ try {
   await p.ev(`SMPUI.page('wave'); 1`);
   await p.tap('.smp-dots');
   const mn = await run(p, `await __w(100); var m = document.querySelector('.smp-menu'); if (!m) return 'no menu';
-    return { items: [].slice.call(m.querySelectorAll('[data-a]')).map(function(b){ return b.dataset.a + (b.classList.contains('smp-soon') ? '-' : ''); }).join(), head: m.querySelector('.smp-menu-head').textContent, store: m.querySelector('.smp-menu-store').textContent };`);
-  ok('the ··· key opens the menu for the selected pad, with the storage line', mn.items === 'info,copy,clear,wav,backup-,restore-' && /PAD 01/.test(mn.head) && /hum/.test(mn.head) &&
+    return { items: [].slice.call(m.querySelectorAll('[data-a]')).map(function(b){ return b.dataset.a; }).join(), head: m.querySelector('.smp-menu-head').textContent, store: m.querySelector('.smp-menu-store').textContent };`);
+  ok('the ··· key opens the menu for the selected pad, with the storage line', mn.items === 'info,copy,clear,wav,backup,restore' && /PAD 01/.test(mn.head) && /hum/.test(mn.head) &&
     (mn.store === 'storage: kept' || mn.store === 'storage: may be cleared, add to Home Screen'), mn);
   await p.tap('.smp-menu [data-a="info"]');
   yes('INFO gives the name, the length and where the sound came from', await p.ev(`(function(){ var t = document.querySelector('.smp-menu-info').textContent; return /hum/.test(t) && /2\\.00 s/.test(t) && /file/.test(t); })()`));
@@ -226,6 +226,29 @@ try {
     return { name: __dl[0][0], riff: String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)), sr: dv.getUint32(24, true), srWant: b.sampleRate, ch: dv.getUint16(22, true), bytes: ab.byteLength, want: 44 + frames * b.numberOfChannels * 2, chWant: b.numberOfChannels,
       shut: !document.querySelector('.smp-menu'), says: (document.querySelector('.smp-screen .smp-note') || {}).textContent, s: q.s };`);
   ok('EXPORT WAV hands over S to E as a WAV file named after the pad', wv.name === 'hum.wav' && wv.riff === 'RIFF' && wv.sr === wv.srWant && wv.ch === wv.chWant && wv.bytes === wv.want && wv.s > 0.4 && wv.shut === true && wv.says === 'Exported hum.wav', wv);
+
+  /* ── BACKUP KIT and RESTORE KIT ── */
+  await p.ev(`window.__says = function () { return (document.querySelector('.smp-screen .smp-note') || {}).textContent; }; window.__key = function (a) { var b = document.querySelector('.smp-menu [data-a="' + a + '"]'); return b ? b.textContent + (b.classList.contains('smp-idle') ? ' (idle)' : '') : 'no such key'; };
+    window.__names = function () { return SMP.state.pads.map(function (q, i) { return SMP.buffers[i] ? i + q.name + ':' + q.vol : ''; }).filter(String).join(); };
+    window.__pick = async function (file) { var i = document.querySelector('.smp-menu [data-a="restore"] input'), dt = new DataTransfer(); dt.items.add(file); i.files = dt.files; i.dispatchEvent(new Event('change')); await __w(400); }; 1`);
+  await p.tap('.smp-dots'); await p.tap('.smp-menu [data-a="backup"]');
+  const kOut = await run(p, `await __till(function () { return __dl.length > 1; }); var d = new Date(), n2 = function (n) { return (n < 10 ? '0' : '') + n; }, f = __dl[1], b = await (await fetch(f[1])).arrayBuffer(); window.__kit = new File([b], f[0]);
+    return { name: f[0], want: 'phonelab-kit-' + d.getFullYear() + n2(d.getMonth() + 1) + n2(d.getDate()) + '.psk', pads: SMPC.unpackKit(b).state.pads.map(function (q, i) { return q.id ? i + q.name + ':' + q.vol : ''; }).filter(String).join(), here: __names(), shut: !document.querySelector('.smp-menu'), says: __says() };`);
+  ok('BACKUP KIT hands over the whole kit as one file, named after the day', kOut.name === kOut.want && kOut.pads === kOut.here && kOut.here !== '' && kOut.shut === true && kOut.says === 'Backed up 2 pads', kOut);
+  await p.ev(`window.__b3 = SMP.buffers[3]; SMP.buffers[3] = null; 1`); await p.tap('.smp-dots'); await p.tap('.smp-menu [data-a="backup"]');
+  same('a pad whose sound could not be read on this visit is not in the file, and the screen says so', await run(p, `await __till(function () { return __dl.length > 2; }); await __w(50); SMP.buffers[3] = __b3; return __says();`), 'Backed up 1 pad, without 04: no sound could be read there');
+  await p.ev(`SMP.set(0, 'vol', 11); SMP.clearPad(3); 1`); await p.tap('.smp-dots');
+  const kAsk = await run(p, `var o = { before: __names() }; await __pick(__kit); o.asks = __key('restore'); o.still = __names(); return o;`);
+  await p.tap('.smp-menu [data-a="restore"]');
+  const kIn = await run(p, `await __till(function () { return /^Restored/.test(__says()); }); return { names: __names(), shut: !document.querySelector('.smp-menu'), says: __says(), thumbs: document.querySelectorAll('.smp-pad svg').length };`);
+  ok('RESTORE KIT reads the file, says what is in it and asks once', kAsk.asks === 'REPLACE WITH 2 PADS? TAP AGAIN' && kAsk.still === kAsk.before && kAsk.before !== kOut.here, kAsk);
+  ok('then the kit is the one in the file', kIn.names === kOut.here && kIn.shut === true && kIn.says === 'Restored 2 pads' && kIn.thumbs === 2, kIn);
+  await p.tap('.smp-dots');
+  const kBad = await run(p, `await __pick(__wavFile(__sine(0.1, 300, 8000), 'a.wav')); return { names: __names(), shut: !document.querySelector('.smp-menu'), says: __says() };`);
+  ok('any other file is refused, and nothing changes', kBad.names === kOut.here && kBad.shut === true && kBad.says === 'That file cannot be read as a kit', kBad);
+  await run(p, `for (var i = 0; i < 16; i++) await SMP.clearPad(i); return true;`); await p.tap('.smp-dots');
+  const kNone = await run(p, `var o = { backup: __key('backup'), restore: __key('restore') }; await __pick(__kit); await __till(function () { return /^Restored/.test(__says()); }); o.names = __names(); o.shut = !document.querySelector('.smp-menu'); return o;`);
+  ok('an empty kit cannot be backed up, and is filled from a file without a question', kNone.backup === 'BACKUP KIT (idle)' && kNone.restore === 'RESTORE KIT' && kNone.names === kOut.here && kNone.shut === true, kNone);
 
   /* ── BUS page: the fader, the EQ and the three sends ── */
   const bp = await p.ev(`(function(){ SMPUI.select(0); SMPUI.page('bus'); var o = {};

@@ -14,8 +14,8 @@
   background:var(--smp-cream);color:#000;font-family:'DM Mono',monospace;-webkit-user-select:none;user-select:none}
 #modSampler>*{align-self:stretch;box-sizing:border-box}   /* .mod centres its children; these must span */
 #modSampler button{font-family:'DM Mono',monospace;color:#000;background:transparent;border:none;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
-/* drawn, but not live yet (soon); live, but with nothing to act on right now (idle) */
-#modSampler .smp-soon,#modSampler .smp-idle{opacity:.3;pointer-events:none}
+/* live, but with nothing to act on right now */
+#modSampler .smp-idle{opacity:.3;pointer-events:none}
 
 /* ── strip ── */
 .smp-strip{display:flex;align-items:center;gap:10px;height:42px;padding:0 14px;flex-shrink:0;border-bottom:1px solid #000}

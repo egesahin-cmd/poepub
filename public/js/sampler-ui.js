@@ -523,12 +523,14 @@ var SMPUI = (function () {
     var idle = buf ? '' : 'smp-idle';
     var bInfo = item('info', 'INFO', idle), bCopy = item('copy', 'COPY TO' + String.fromCharCode(0x2026), idle),
         bClear = item('clear', 'CLEAR', idle), bWav = item('wav', 'EXPORT WAV', idle);
+    var bBackup = item('backup', 'BACKUP KIT', SMP.buffers.some(Boolean) ? '' : 'smp-idle'), bRestore = h('label', 'smp-key smp-get-pick', 'RESTORE KIT'), pick = h('input');
+    bRestore.dataset.a = 'restore'; pick.type = 'file';        /* no `accept`: a phone may grey out files of a kind it does not know */
     add(box,
       add(h('div', 'smp-menu-head'), h('span', '', 'PAD ' + nn + '  ' + (buf ? (p.name || 'sound') : 'empty')), x),
       add(h('div', 'smp-menu-row'), bInfo, bCopy, bClear, bWav),
       info,
       h('div', 'smp-menu-lab', 'KIT'),
-      add(h('div', 'smp-menu-row'), item('backup', 'BACKUP KIT', 'smp-soon'), item('restore', 'RESTORE KIT', 'smp-soon')),
+      add(h('div', 'smp-menu-row'), bBackup, add(bRestore, pick)),
       store);
     add(root, shade, box);
     menu = { shade: shade, box: box };
@@ -566,6 +568,24 @@ var SMPUI = (function () {
       closeMenu();
       note('Exported ' + exportWav(i));
     });
+    bBackup.addEventListener('click', function () { closeMenu(); backupKit(); });
+    /* The file is looked through first, so that the question can say what would come. With nothing here
+       to replace there is no question. */
+    pick.addEventListener('change', function () {
+      var f = pick.files && pick.files[0], mine = menu;
+      pick.value = '';
+      if (!f) return;
+      /* a file larger than any kit that fits (a film, say) is not even read */
+      (f.size > SMPC.LIM.mem ? Promise.reject() : f.arrayBuffer()).then(function (bytes) {
+        var n = pads(SMPC.unpackKit(bytes).state.pads.filter(function (q) { return q.id; }).length);
+        function go() { closeMenu(); restoreKit(bytes, n); }
+        if (menu !== mine) return;                             /* shut meanwhile */
+        if (!s.pads.some(function (q) { return q.id; })) { go(); return; }
+        var sure = item('restore', 'REPLACE WITH ' + n.toUpperCase() + '? TAP AGAIN', 'solid');
+        bRestore.parentNode.replaceChild(sure, bRestore);
+        sure.addEventListener('click', go);
+      }).catch(function () { if (menu === mine) { closeMenu(); note(NOT.file); } });
+    });
 
     /* Safari may empty a site's storage after a week away unless the app is on the Home Screen. */
     store.textContent = 'storage: checking';
@@ -579,12 +599,31 @@ var SMPUI = (function () {
     var i1 = clamp(Math.round(p.e * sr), 1, buf.length), i0 = clamp(Math.round(p.s * sr), 0, i1 - 1);
     for (var c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c).subarray(i0, i1));
     var file = (p.name || 'pad-' + two(i + 1)).replace(/[\/\\:*?"<>|]+/g, '_') + '.wav';
-    var url = URL.createObjectURL(new Blob([SMPC.wav(chans, sr)], { type: 'audio/wav' }));
-    var a = document.createElement('a');
+    handOver(new Blob([SMPC.wav(chans, sr)], { type: 'audio/wav' }), file);
+    return file;
+  }
+  function handOver(blob, file) {
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
     a.href = url; a.download = file; a.style.display = 'none';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(url); }, 60000);          /* the phone's own save sheet may still be reading it */
-    return file;
+  }
+  /* The kit as one file, and back. A pad whose sound could not be read on this visit is not in the file,
+     and the screen says so. */
+  var NOT = { file: 'That file cannot be read as a kit', mem: 'Not restored: that kit needs too much memory', store: 'Not restored: this phone would not store it' };
+  function pads(n) { return n + (n === 1 ? ' pad' : ' pads'); }
+  function backupKit() {
+    var d = new Date(), n = pads(SMP.buffers.filter(Boolean).length);
+    var lost = st().pads.map(function (p, i) { return p.id && !SMP.buffers[i] ? two(i + 1) : ''; }).filter(Boolean);
+    note('Backing up' + DOTS, 60000);
+    SMP.backup().then(function (blob) {
+      handOver(blob, 'phonelab-kit-' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '.psk');
+      if (lost.length) note('Backed up ' + n + ', without ' + lost.join(', ') + ': no sound could be read there', 8000); else note('Backed up ' + n);
+    }).catch(function () { note('Not backed up: too little memory'); });
+  }
+  function restoreKit(bytes, n) {
+    note('Restoring' + DOTS, 60000);
+    SMP.restore(bytes).then(function (r) { note(r.ok ? 'Restored ' + n : NOT[r.why]); }, function () { note(NOT.mem); });
   }
 
   function select(pad) {

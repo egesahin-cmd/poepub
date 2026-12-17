@@ -292,3 +292,46 @@ test('tempoMap fed by TRACKER keeps a loop on its steps through a sweep of 30 %'
 test('a pad remembers that WARP has chosen BEATS for it once', () => {
   assert.equal(C.pad().warpedOnce, false); assert.equal(C.normPad({ warpedOnce: true }).warpedOnce, true); assert.equal(C.normPad({ warpedOnce: 'yes' }).warpedOnce, false);
 });
+
+/* ── the kit as one file ── */
+function kit() {                                  /* a mono and a stereo sound, odd numbers of frames, and a pad that is a copy */
+  const s = C.defaults(); s.sel = 5; s.page = 'time'; s.bus = { vol: 61, lo: -3, mid: 0, hi: 2 }; s.ratio.on = true; s.ratio.q = 40;
+  Object.assign(s.pads[0], { id: 'a1', name: 'çığ ★ düşüş', s: 0.1, e: 0.4, rev: true, bpm: 92.3, bpmBy: 'hand', beats: 8, meta: { src: 'mic' } });
+  Object.assign(s.pads[5], { id: 'b2', name: 'amen', e: 0.5, warp: true, fit: 'beats', warpedOnce: true });
+  Object.assign(s.pads[6], s.pads[5], { pitch: -5 });
+  return { state: s, samples: [{ id: 'a1', sr: 44100, ch: 1, pcm: [Int16Array.of(1, -2, 32767, -32768, 5)] },
+                               { id: 'b2', sr: 48000, ch: 2, pcm: [Int16Array.of(7, 8, 9), Int16Array.of(-7, -8, -9)] }] };
+}
+test('kit: comes back with the same settings and the same sound', () => {
+  const k = kit(), u = C.unpackKit(C.packKit(k.state, k.samples));
+  assert.deepEqual(u.state, k.state); assert.deepEqual(u.samples, k.samples);
+  const none = C.unpackKit(C.packKit(C.defaults(), []));
+  assert.deepEqual(none, { state: C.defaults(), samples: [] });
+});
+
+test('kit: the file format stands, a kit is kept for years', () => {
+  const head = Buffer.from(JSON.stringify({ state: { pads: [{ id: 'x', name: 'ş', e: 1 }, { id: 'gone', name: 'lost' }] }, samples: [{ id: 'x', sr: 8000, ch: 2, frames: 2 }] }));
+  const len = Buffer.alloc(4); len.writeUInt32LE(head.length);
+  const file = new Uint8Array(Buffer.concat([Buffer.from('PSK1'), len, head, Buffer.from([1, 0, 255, 255, 0, 128, 2, 1])])).buffer;
+  const u = C.unpackKit(file);
+  assert.deepEqual(u.samples, [{ id: 'x', sr: 8000, ch: 2, pcm: [Int16Array.of(1, -1), Int16Array.of(-32768, 258)] }]);
+  assert.equal(u.state.pads.length, 16); assert.equal(u.state.pads[0].name, 'ş'); assert.equal(u.state.pads[0].id, 'x');
+  assert.deepEqual(u.state.pads[1], C.pad());                       /* a pad whose sound is not in the file comes back empty */
+  const k = kit(), b = Buffer.from(C.packKit(k.state, k.samples)), n = b.readUInt32LE(4), h = JSON.parse(b.toString('utf8', 8, 8 + n));
+  assert.equal(b.toString('ascii', 0, 4), 'PSK1'); assert.deepEqual(h.state, k.state);
+  assert.deepEqual(h.samples, [{ id: 'a1', sr: 44100, ch: 1, frames: 5 }, { id: 'b2', sr: 48000, ch: 2, frames: 3 }]);
+  assert.equal(b.length, 8 + n + 5 * 2 + 3 * 4); assert.equal(b.readInt16LE(8 + n + 6), -32768); assert.equal(b.readInt16LE(8 + n + 10 + 6), -7);
+});
+
+test('kit: anything else, or only part of one, is refused whole', () => {
+  const k = kit(), good = C.packKit(k.state, k.samples);
+  const bad = (what, buf) => assert.throws(() => C.unpackKit(buf), (e) => e.message === 'not a kit file', what);
+  const other = (change) => { const b = good.slice(0); change(new Uint8Array(b), new DataView(b)); return b; };
+  const made = (head, pcm) => { const h = Buffer.from(typeof head === 'string' ? head : JSON.stringify(head)), n = Buffer.alloc(4); n.writeUInt32LE(h.length); return new Uint8Array(Buffer.concat([Buffer.from('PSK1'), n, h, Buffer.alloc(pcm || 0)])).buffer; };
+  bad('nothing', new ArrayBuffer(0)); bad('3 bytes', new ArrayBuffer(3)); bad('another kind of file', other((b) => b.fill(88, 0, 4)));
+  bad('cut 10 bytes short', good.slice(0, good.byteLength - 10)); bad('cut inside the header', good.slice(0, 60));
+  bad('a header longer than the file', other((b, v) => v.setUint32(4, 0xfffffff0, true)));
+  bad('a header that is no JSON', made('{nope')); bad('a header of null', made('null')); bad('no pads', made({ state: {}, samples: [] })); bad('no sounds', made({ state: C.defaults() }));
+  for (const s of [null, {}, { id: 'x', sr: 8000, ch: 1, frames: 0 }, { id: 'x', sr: 8000, ch: 1, frames: 1.5 }, { id: 'x', sr: 8000, ch: 1, frames: -4 }, { id: 'x', sr: 8000, ch: 0, frames: 2 }, { id: 'x', sr: 8000, ch: 1e9, frames: 2 }, { id: 'x', sr: 'a', ch: 1, frames: 2 }, { id: 7, sr: 8000, ch: 1, frames: 2 }])
+    bad('a sound that makes no sense: ' + JSON.stringify(s), made({ state: C.defaults(), samples: [s] }, 64));
+});

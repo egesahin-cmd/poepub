@@ -21,15 +21,16 @@ var SMPS = (function () {
     var s = null; try { s = localStorage.getItem(KEY); } catch (e) {}
     return s ? SMPC.normalize(s) : SMPC.defaults();
   }
-  function write() { try { localStorage.setItem(KEY, SMPC.serialize(pending)); } catch (e) {} }
+  function write() { try { localStorage.setItem(KEY, SMPC.serialize(pending)); return true; } catch (e) { return false; } }
   function saveState(state) {
     pending = state;
     clearTimeout(saveT);
     saveT = setTimeout(function () { saveT = null; write(); }, 300);
   }
+  /* Now, not in a moment. False when the browser would not take them. */
   function flush() {
-    if (!saveT) return;
-    clearTimeout(saveT); saveT = null; write();
+    if (!saveT) return true;
+    clearTimeout(saveT); saveT = null; return write();
   }
   /* an edit made in the last 300 ms must not be lost to a closed tab or a locked phone */
   if (typeof window !== 'undefined') {

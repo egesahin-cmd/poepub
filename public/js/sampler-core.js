@@ -429,6 +429,43 @@ var SMPC = (function () {
     return out;
   }
 
+  /* ── the kit as one file ──
+     'PSK1', then how long the header is (uint32, little-endian, in bytes), the header (UTF-8 JSON: the
+     settings, and of each sound its id, rate, channels and frames), then every sound's channels, one
+     after the other, as raw little-endian 16-bit PCM. A sound that several pads share is in it once.
+     Kits are kept for years: what is written here must stay readable. */
+  var KIT = 'PSK1';
+  function packKit(state, samples) {
+    var head = new TextEncoder().encode(JSON.stringify({ state: state, samples: samples.map(function (s) { return { id: s.id, sr: s.sr, ch: s.ch, frames: s.pcm[0].length }; }) }));
+    var at = 8 + head.length, out = new Uint8Array(samples.reduce(function (n, s) { return n + s.pcm[0].length * s.ch * 2; }, at));
+    for (var i = 0; i < 4; i++) out[i] = KIT.charCodeAt(i);
+    new DataView(out.buffer).setUint32(4, head.length, true);
+    out.set(head, 8);
+    samples.forEach(function (s) { s.pcm.forEach(function (c) { out.set(new Uint8Array(c.buffer, c.byteOffset, c.byteLength), at); at += c.byteLength; }); });
+    return out.buffer;
+  }
+  /* Throws on anything that is not such a file, or not all of one. The settings are as untrusted as saved
+     ones; a pad whose sound is not in the file comes back empty. */
+  function unpackKit(buf) {
+    function need(ok) { if (!ok) throw new Error('not a kit file'); }
+    function count(n) { return isNum(n) && n >= 1 && n === Math.floor(n); }
+    var size = buf.byteLength, v = new DataView(buf), head = null, at, samples, state;
+    need(size >= 8);
+    for (var i = 0; i < 4; i++) need(v.getUint8(i) === KIT.charCodeAt(i));
+    at = 8 + v.getUint32(4, true);
+    need(at <= size);
+    try { head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, at - 8))); } catch (e) {}
+    need(head && head.state && Array.isArray(head.state.pads) && Array.isArray(head.samples));
+    samples = head.samples.map(function (s) {
+      need(s && typeof s.id === 'string' && isNum(s.sr) && count(s.ch) && count(s.frames) && at + s.frames * s.ch * 2 <= size);
+      for (var c = 0, pcm = [], n = s.frames * 2; c < s.ch; c++, at += n) pcm.push(new Int16Array(buf.slice(at, at + n)));
+      return { id: s.id.slice(0, 40), sr: s.sr, ch: s.ch, pcm: pcm };
+    });
+    state = normalize(JSON.stringify(head.state));
+    state.pads = state.pads.map(function (p) { return samples.some(function (s) { return s.id === p.id; }) ? p : pad(); });
+    return { state: state, samples: samples };
+  }
+
   /* ── a pasted YouTube link, and times written m:ss ──
      linkId is the same rule the server applies (sampler-server.js videoId; a test holds the two
      together): https, a YouTube host, and only the 11-character id counts. */
@@ -478,7 +515,8 @@ var SMPC = (function () {
     T: T, lengthVotes: lengthVotes, fold: fold, nameBpm: nameBpm, beatsOf: beatsOf, verdict: verdict,
     rate: rate, attMs: attMs, decMs: decMs, bendMs: bendMs, tone: tone, lasts: lasts,
     EQ: EQ, ratioFreqs: ratioFreqs,
-    toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav
+    toPcm16: toPcm16, fromPcm16: fromPcm16, memBytes: memBytes, wav: wav,
+    packKit: packKit, unpackKit: unpackKit
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = SMPC;

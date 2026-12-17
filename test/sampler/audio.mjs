@@ -430,6 +430,37 @@ try {
   const slave = await run(p, `SMP._onPlay = null; var real = LINK.info; LINK.info = function () { return Object.assign({}, real(), { role: 'slave' }); }; SMP.play(4); SMP.play(4, AC.currentTime + 0.05, AC.currentTime + 0.2, { by: 'tf1' }); var v = SMP._voices(4); LINK.info = real; SMP.play(4); var w = SMP._voices(4); SMP.stopAll(); TF._onEvent = null; return [v, w].join();`);
   ok('on a LINK slave the pads are silent, whoever asks: the pattern is the master\'s, the sounds are not', slave === '0,1', slave);
 
+  /* ── the kit as one file ── */
+  const KIT = `async function ids() { return (await SMPS.ids()).sort().join(); } function full() { return SMP.buffers.map(function (b, i) { return b ? i : ''; }).filter(String).join(); }
+    /* the settings, with each sound's id put as the first pad that has it: a restored kit has ids of its own */
+    function shape() { var s = JSON.parse(SMPC.serialize(SMP.state)), a = s.pads.map(function (p) { return p.id; }); s.pads.forEach(function (p) { p.id = p.id && a.indexOf(p.id); }); return JSON.stringify(s); } `;
+  const back = await run(p, KIT + `var two = new AudioBuffer({ length: 22051, numberOfChannels: 2, sampleRate: 44100 }); two.getChannelData(0).fill(0.1); two.getChannelData(1).set(__sine(0.5, 700, 44100).getChannelData(0));
+    await SMP.savePad(0, __sine(1, 500, 48000), { name: 'çan', src: 'mic' }); SMP.set(0, 's', 0.2); SMP.set(0, 'e', 0.7); SMP.set(0, 'rev', true);
+    await SMP.savePad(5, two, { name: 'two' }); SMP.set(5, 'loop', true); SMP.copyPad(5, 6); SMP.set(6, 'pitch', -5); SMP.setBus('vol', 61); SMP.setBus('lo', 4); SMP.setRatio('q', 33); SMP.setRatio('oct', 1); SMP.play(5); await __w(120); var band = SMP._nodes.rf.filters[2].frequency.value; SMP.stopAll();
+    await __till(function () { return SMP.buffers.every(function (b, i) { return !b || (SMP.onsets[i] && !SMP.listening(i)); }); });
+    var was = shape(), pads = full(), old = SMP.state.pads.map(function (p) { return p.id; }), x = SMPC.toPcm16(SMP.buffers[5].getChannelData(1)).join(), o = {};
+    var blob = await SMP.backup(); window.__kit = await blob.arrayBuffer();
+    for (var i = 0; i < 16; i++) await SMP.clearPad(i);
+    SMP.setBus('vol', 80); SMP.setBus('lo', 0); SMP.setRatio('q', 12); SMP.setRatio('oct', 0); await __w(60); o.empty = full() + await ids();
+    o.r = await SMP.restore(__kit); var kept = JSON.parse(localStorage.getItem('psm_'));
+    o.same = shape() === was; o.pads = full() === pads; o.x = SMPC.toPcm16(SMP.buffers[5].getChannelData(1)).join() === x; o.shared = SMP.buffers[5] === SMP.buffers[6]; o.rev = !!SMP._rev(0) && Math.abs(SMP._rev(0).duration - 0.5) < 0.001;
+    o.kept = kept.pads.map(function (p) { return p.id; }).join() === SMP.state.pads.map(function (p) { return p.id; }).join() && kept.bus.vol === 61;
+    o.fresh = SMP.state.pads.every(function (p) { return !p.id || old.indexOf(p.id) < 0; }); o.db = await ids() === SMP.state.pads.map(function (p) { return p.id; }).filter(function (d, i, a) { return d && a.indexOf(d) === i; }).sort().join();
+    o.bus = [smpBusVol, Math.abs(SMP._nodes.vol.gain.value - v2g(61)) < 1e-6, SMP._nodes.eq.lo.gain.value].join(); o.name = SMP.state.pads[0].name;
+    var tap = FX.ports('sampler').tap; SMP.play(0); await __w(150); o.hz0 = Math.round(__freq(tap)); await __w(500); SMP.play(5); await __w(150); o.hz5 = Math.round(__freq(tap)); o.rf = [SMP._nodes.rf.filters[2].frequency.value === band, SMP._nodes.rf.filters[2].Q.value].join(); o.hits = !!(await __till(function () { return SMP.onsets[0] && SMP.slices[5]; })); return o;`, 40000);
+  ok('a kit is backed up, every pad cleared, and restored: settings, sounds, copies, REV, bus and ratio filter are back', back.empty === '' && back.r && back.r.ok === true && back.same === true && back.pads === true && back.x === true && back.shared === true && back.rev === true && back.bus === '61,true,4' && back.rf === 'true,33' && back.name === 'çan', back);
+  ok('its pads play', Math.abs(back.hz0 - 500) < 8 && Math.abs(back.hz5 - 700) < 8 && back.hits === true, back);
+  ok('it is stored under ids of its own, and saved by the time it says so', back.fresh === true && back.db === true && back.kept === true, back);
+  const not = await run(p, KIT + `var st = SMP.state, b0 = SMP.buffers[0], a = await ids(), w = shape(), o = { on: SMP._voices(5) }, cap = SMPC.LIM.mem, put = SMPS.putAudio, n = 0;
+    o.file = await SMP.restore(__kit.slice(0, __kit.byteLength - 10)); SMPC.LIM.mem = SMP.mem() - 1; o.mem = await SMP.restore(__kit);
+    SMPC.LIM.mem = cap; SMPS.putAudio = function (id, rec) { return ++n === 2 ? Promise.reject(new Error('full')) : put(id, rec); }; o.store = await SMP.restore(__kit); SMPS.putAudio = put;
+    var set = Storage.prototype.setItem; Storage.prototype.setItem = function () { throw new Error('full'); }; o.write = await SMP.restore(__kit); Storage.prototype.setItem = set; o.old = JSON.parse(localStorage.getItem('psm_')).pads[0].id === st.pads[0].id;
+    o.left = SMP.state === st && SMP.buffers[0] === b0 && shape() === w && (await ids()) === a && SMP._voices(5) === 1;
+    SMPC.LIM.mem = SMP.mem(); o.fits = await SMP.restore(__kit); SMPC.LIM.mem = cap; await __w(80); o.quiet = [SMP._voices(5), SMP.lit(5), SMP.state !== st, (await ids()) !== a, shape() === w].join(); return o;`, 40000);
+  ok('a file that is no whole kit, a kit too big, a phone that will not store it: each says which, and the kit that is there plays on untouched', not.on === 1 && JSON.stringify([not.file, not.mem, not.store]) === '[{"ok":false,"why":"file"},{"ok":false,"why":"mem"},{"ok":false,"why":"store"}]' && not.left === true, not);
+  ok('the same when only the settings cannot be written: the old sounds must not be deleted then', not.write && not.write.ok === false && not.write.why === 'store' && not.old === true && not.left === true, not);
+  ok('a kit that just fits is let in, and takes the place of one that is playing', not.fits && not.fits.ok === true && not.quiet === '0,false,true,true,true', not);
+
   yes('(pad 12 is left as a pad from before there were tempos)', await run(p, `await SMP.savePad(12, __clicks(100, 8, 44100), { name: 'old' }); await SMP.analyse(12); var q = SMP.state.pads[12]; q.bpm = q.beats = q.bpmBy = q.heard = null; SMP.save(); return true;`));
   yes('(its audio is deleted behind its back)', await run(p, `await SMPS.delAudio(SMP.state.pads[0].id); SMPS.flush(); return true;`));
   await p.load('/'); await ready('reloaded with the audio gone');

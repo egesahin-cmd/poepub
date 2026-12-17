@@ -73,16 +73,21 @@ var SMP = (function () {
   })).then(function () {
     /* pads that share one sample (COPY) share one buffer */
     for (var i = 0; i < N; i++) for (var j = 0; j < i; j++) if (buffers[i] && state.pads[i].id === state.pads[j].id && buffers[j]) { buffers[i] = buffers[j]; break; }
-    /* REV pads get their reversed copy back: plain buffers, so still no audio context */
+    if (missing.length) { missing.sort(function (a, b) { return a - b; }); save(); }
+    moveIn();
+  });
+  /* The pads have their sounds, at boot or out of a kit file: REV pads get their reversed copy back (plain
+     buffers, so still no audio context), and every sound is listened to: where its hits are, and how fast
+     it goes if nobody has asked yet. */
+  function moveIn() {
     for (var k = 0; k < N; k++) {
       if (!buffers[k] || !state.pads[k].rev) continue;
       for (var m = 0; m < k && !revs[k]; m++) if (revs[m] && buffers[m] === buffers[k] && state.pads[m].s === state.pads[k].s && state.pads[m].e === state.pads[k].e) revs[k] = revs[m];
       if (!revs[k]) makeRev(k);
     }
-    if (missing.length) { missing.sort(function (a, b) { return a - b; }); save(); }
-    for (var h = 0; h < N; h++) if (buffers[h] && buffers.indexOf(buffers[h]) === h) hear(buffers[h]);   /* and how fast it goes, if nobody has asked yet */
+    for (var h = 0; h < N; h++) if (buffers[h] && buffers.indexOf(buffers[h]) === h) hear(buffers[h]);
     changed();
-  });
+  }
 
   /* ── listening ──
      Where a sound's hits are, and how fast it goes, is worked out in a Worker (sampler-worker.js),
@@ -710,6 +715,7 @@ var SMP = (function () {
   }
   function used(id, except) { for (var i = 0; i < N; i++) if (i !== except && state.pads[i].id === id) return true; return false; }
   function forget(id, except) { return id && !used(id, except) ? SMPS.delAudio(id).catch(noop) : Promise.resolve(); }
+  function newId() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
   /* ── pads ── */
   /* The whole buffer becomes the pad (the caller cuts S..E first), so s = 0 and e = its length.
@@ -718,7 +724,7 @@ var SMP = (function () {
     meta = meta || {};
     if (buffer.duration > SMPC.LIM.pad + 1e-6) return Promise.resolve({ ok: false, why: 'long' });
     if (mem(pad) + bytesOf(buffer) > SMPC.LIM.mem) return Promise.resolve({ ok: false, why: 'mem' });
-    var id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), pcm = [];
+    var id = newId(), pcm = [];
     for (var c = 0; c < buffer.numberOfChannels; c++) pcm.push(SMPC.toPcm16(buffer.getChannelData(c)));
     return SMPS.putAudio(id, { sr: buffer.sampleRate, ch: buffer.numberOfChannels, pcm: pcm }).then(function () {
       var old = state.pads[pad].id, p = SMPC.pad(), m = {};
@@ -794,6 +800,70 @@ var SMP = (function () {
     });
     save(); changed();
     return { ok: true };
+  }
+
+  /* ── the kit as one file ──
+     Every pad with its sound, the bus and the ratio filter (SMPC.packKit). One sound at a time, with a
+     breath before each: a full kit is 120 MB of floats, and TRACKER's clock must not wait for all of it. */
+  function backup() {
+    var shot = SMPC.normalize(SMPC.serialize(state)), ids = [], sounds = [], done = [];
+    shot.bus.vol = busVol();
+    shot.pads.forEach(function (p, i) { if (buffers[i] && ids.indexOf(p.id) < 0) { ids.push(p.id); sounds.push(buffers[i]); } });
+    return ids.reduce(function (line, id, k) {
+      return line.then(function () { return new Promise(function (f) { setTimeout(f, 0); }); }).then(function () {
+        for (var b = sounds[k], pcm = [], c = 0; c < b.numberOfChannels; c++) pcm.push(SMPC.toPcm16(b.getChannelData(c)));
+        done.push({ id: id, sr: b.sampleRate, ch: b.numberOfChannels, pcm: pcm });
+      });
+    }, Promise.resolve()).then(function () { return new Blob([SMPC.packKit(shot, done)], { type: 'application/octet-stream' }); });
+  }
+  /* What these pads would hold in memory, counted as mem() counts the ones that are here. */
+  function weigh(pads, sounds) {
+    var n = 0, turned = [];
+    sounds.forEach(function (s) {
+      var frames = s.pcm[0].length;
+      n += SMPC.memBytes(frames, s.ch);
+      pads.forEach(function (p) {
+        var sp = p.id === s.id && p.rev ? span({ duration: frames / s.sr }, p) : null, key = sp && [s.id, sp.s, sp.e].join();
+        if (sp && turned.indexOf(key) < 0) { turned.push(key); n += SMPC.memBytes(Math.round((sp.e - sp.s) * s.sr), s.ch); }
+      });
+    });
+    return n;
+  }
+  /* The kit in such a file takes the place of the one that is here. That one is not touched until the new
+     one has been read, weighed and stored whole, sounds (under ids of their own) and settings; its audio
+     goes last, so there is no moment at which a closed page would lose both. */
+  function restore(bytes) {
+    var kit, sounds, k = 0;
+    function discard(ids) { return Promise.all(ids.map(function (id) { return id ? SMPS.delAudio(id).catch(noop) : null; })); }
+    function no(why) { return discard(sounds ? sounds.map(function (s) { return s.as; }) : []).then(function () { return { ok: false, why: why }; }); }
+    function next() {
+      var s = sounds[k++];
+      if (!s) return swap();
+      try { s.buffer = bufferFrom(s); } catch (e) { return no('file'); }
+      s.as = newId();
+      return SMPS.putAudio(s.as, s).then(function () { s.pcm = null; return next(); }, function () { return no('store'); });
+    }
+    function swap() {
+      var old = state.pads.map(function (p) { return p.id; });
+      var own = kit.state.pads.map(function (p) { var s = sounds.filter(function (x) { return x.id === p.id; })[0]; p.id = s ? s.as : null; return s; });
+      SMPS.saveState(kit.state);
+      if (!SMPS.flush()) { save(); return no('store'); }
+      state = kit.state;
+      for (var i = 0; i < N; i++) {
+        silence(i);
+        buffers[i] = own[i] ? own[i].buffer : null; revs[i] = onsets[i] = slices[i] = null;
+        applyStrip(i, true);
+      }
+      missing.length = unread.length = 0;
+      setBus('vol', state.bus.vol);                            /* the mixer's fader goes with it, and the EQ is put on the bus */
+      ratioBuild(rfFund);
+      moveIn();
+      SMPS.persist();
+      return discard(old).then(function () { return { ok: true }; });
+    }
+    try { kit = SMPC.unpackKit(bytes); } catch (e) { return no('file'); }
+    sounds = kit.samples.filter(function (s) { return kit.state.pads.some(function (p) { return p.id === s.id; }); });
+    return weigh(kit.state.pads, sounds) > SMPC.LIM.mem ? no('mem') : next();
   }
 
   /* ── audition ──
@@ -950,7 +1020,7 @@ var SMP = (function () {
     onsets: onsets, slices: slices, study: study, analyse: analyse, listening: listening, setBpm: setBpm,
     play: play, release: release, stopAll: stopAll, stopBy: stopBy, audition: audition,
     savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus, setRatio: setRatio, ratioBuild: ratioBuild,
-    save: save,
+    save: save, backup: backup, restore: restore,
     onHeard: function (cb) { heardCbs.push(cb); },
     lit: function (pad) { return litN[pad] > 0; },           /* is it heard right now */
     onChange: function (cb) { changeCbs.push(cb); },
