@@ -274,15 +274,24 @@ var SMPUI = (function () {
     b.addEventListener('pointercancel', up);
     b.addEventListener('click', function () {
       if (copyFrom !== null) { copyTo(i); return; }
-      if (!SMP.buffers[i] && typeof SMPGET !== 'undefined') SMPGET.open(i);
+      if (SMP.unread.indexOf(i) >= 0) { tryAgain(i); return; }
+      if (!SMP.taken(i) && typeof SMPGET !== 'undefined') SMPGET.open(i);
     });
     b.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
   }
+  /* Its sound is stored but could not be read: once more. */
+  function tryAgain(i) {
+    select(i);
+    SMP.reread(i).then(function (ok) {
+      note(ok ? 'Pad ' + two(i + 1) + ' is back' : SMP.taken(i) ? 'Pad ' + two(i + 1) + ' could not be read. Its sound is still stored' : lost([i]), 5000);
+    });
+  }
+  function lost(list) { return (list.length === 1 ? 'pad ' : 'pads ') + list.map(function (i) { return two(i + 1); }).join(', ') + (list.length === 1 ? ' lost its sound' : ' lost their sound'); }
   /* COPY TO, second half: the tapped pad takes the copy if it is empty. A full pad is never
      replaced this way (CLEAR it first); a tap on the pad being copied calls it off. */
   function copyTo(i) {
     var from = copyFrom;
-    if (i !== from && SMP.buffers[i]) { note('Pad ' + two(i + 1) + ' is full. Clear it first'); return; }
+    if (i !== from && SMP.taken(i)) { note('Pad ' + two(i + 1) + ' is full. Clear it first'); return; }
     copyFrom = null;
     if (i === from || !SMP.buffers[from]) { render(); return; }
     st().sel = i;
@@ -293,8 +302,8 @@ var SMPUI = (function () {
      else the selected one (to replace it). */
   function getTarget() {
     var s = st();
-    if (!SMP.buffers[s.sel]) return s.sel;
-    for (var i = 0; i < SMPC.PADS; i++) if (!SMP.buffers[i]) return i;
+    if (!SMP.taken(s.sel)) return s.sel;
+    for (var i = 0; i < SMPC.PADS; i++) if (!SMP.taken(i)) return i;
     return s.sel;
   }
 
@@ -462,9 +471,10 @@ var SMPUI = (function () {
   function paintScreen() {
     var s = st(), sel = s.sel, p = s.pads[sel], buf = SMP.buffers[sel];
     var name = PAGES[s.page] ? s.page : 'wave', whole = BUS_PAGES[name];
-    var key = copyFrom !== null ? 'copy:' + copyFrom : whole ? name : buf ? name + ':' + sel + ':' + p.id : 'empty:' + sel;
+    var deaf = SMP.unread.indexOf(sel) >= 0;
+    var key = copyFrom !== null ? 'copy:' + copyFrom : whole ? name : buf ? name + ':' + sel + ':' + p.id : (deaf ? 'unread:' : p.id ? 'coming:' : 'empty:') + sel;
     el.num.textContent = whole && copyFrom === null ? '' : two(sel + 1);
-    el.name.textContent = whole && copyFrom === null ? whole : buf ? (p.name || 'sound') : 'empty';
+    el.name.textContent = whole && copyFrom === null ? whole : p.id ? (p.name || 'sound') : 'empty';
     [].forEach.call(el.pages.children, function (b) { b.classList.toggle('on', b.dataset.p === name); });
     if (key === built) { if (pageApi && pageApi.update) pageApi.update(p); return; }
     /* a number still being typed on the page that goes: take it. iOS would drop it without a word */
@@ -479,7 +489,7 @@ var SMPUI = (function () {
       el.body.appendChild(h('div', 'smp-say', 'tap an empty pad to copy ' + two(copyFrom + 1) + ' there'));
       return;
     }
-    if (!buf && !whole) { el.body.appendChild(h('div', 'smp-say', 'tap a pad to get a sound')); return; }
+    if (!buf && !whole) { el.body.appendChild(h('div', 'smp-say', deaf ? 'its sound could not be read. Tap the pad to try again' : p.id ? '' : 'tap a pad to get a sound')); return; }
     pageApi = PAGES[name](sel, p, buf);
   }
   function paintModes() {
@@ -494,9 +504,10 @@ var SMPUI = (function () {
     el.pad.forEach(function (b, i) {
       var q = s.pads[i], buf = SMP.buffers[i], key = buf ? q.id + ':' + q.s + ':' + q.e : '';
       b.classList.toggle('filled', !!buf);
+      b.classList.toggle('coming', !buf && !!q.id); b.classList.toggle('unread', SMP.unread.indexOf(i) >= 0);
       b.classList.toggle('sel', i === s.sel);
       b.children[1].textContent = buf ? (q.loop ? String.fromCharCode(0x221E) : '') + (q.warp ? 'w' : '') : '';
-      b.children[2].textContent = buf ? q.name : '';
+      b.children[2].textContent = q.id ? q.name : '';
       if (key === el.padKey[i]) return;
       el.padKey[i] = key;
       var old = b.querySelector('svg'); if (old) b.removeChild(old);
@@ -529,11 +540,11 @@ var SMPUI = (function () {
     function item(a, text, cls) { var b = h('button', 'smp-key' + (cls ? ' ' + cls : ''), text); b.dataset.a = a; return b; }
     var idle = buf ? '' : 'smp-idle';
     var bInfo = item('info', 'INFO', idle), bCopy = item('copy', 'COPY TO' + String.fromCharCode(0x2026), idle),
-        bClear = item('clear', 'CLEAR', idle), bWav = item('wav', 'EXPORT WAV', idle);
+        bClear = item('clear', 'CLEAR', p.id ? '' : 'smp-idle'), bWav = item('wav', 'EXPORT WAV', idle);
     var bBackup = item('backup', 'BACKUP KIT', SMP.buffers.some(Boolean) ? '' : 'smp-idle'), bRestore = h('label', 'smp-key smp-get-pick', 'RESTORE KIT'), pick = h('input');
     bRestore.dataset.a = 'restore'; pick.type = 'file';        /* no `accept`: a phone may grey out files of a kind it does not know */
     add(box,
-      add(h('div', 'smp-menu-head'), h('span', '', 'PAD ' + nn + '  ' + (buf ? (p.name || 'sound') : 'empty')), x),
+      add(h('div', 'smp-menu-head'), h('span', '', 'PAD ' + nn + '  ' + (p.id ? (p.name || 'sound') : 'empty')), x),
       add(h('div', 'smp-menu-row'), bInfo, bCopy, bClear, bWav),
       info,
       h('div', 'smp-menu-lab', 'KIT'),
@@ -562,7 +573,7 @@ var SMPUI = (function () {
     });
     bCopy.addEventListener('click', function () {
       closeMenu();
-      for (var k = 0; k < SMPC.PADS; k++) if (!SMP.buffers[k]) { copyFrom = i; render(); return; }
+      for (var k = 0; k < SMPC.PADS; k++) if (!SMP.taken(k)) { copyFrom = i; render(); return; }
       note('No empty pad. Clear one first');
     });
     bClear.addEventListener('click', function () {
@@ -670,8 +681,9 @@ var SMPUI = (function () {
     SMP.onHeard(function (i, on) { el.pad[i].classList.toggle('on', on); });
     el.pad.forEach(function (b, i) { b.classList.toggle('on', SMP.lit(i)); });         /* TRACKER may have been playing them for a while */
     SMP.ready.then(function () {
-      var gone = SMP.missing.map(function (i) { return two(i + 1); });
-      if (gone.length) note(gone.length === 1 ? 'pad ' + gone[0] + ' lost its sound' : 'pads ' + gone.join(', ') + ' lost their sound', 8000);
+      var n = SMP.unread.length;
+      if (SMP.missing.length) note(lost(SMP.missing), 8000);
+      else if (n) note(n === 1 ? 'Pad ' + two(SMP.unread[0] + 1) + ' could not be read. Tap it to try again' : n + ' pads could not be read. Tap one to try again', 8000);
     });
     window.addEventListener('resize', layout);
     /* the tab is display:none while another is open: measure again whenever it gets its size back */

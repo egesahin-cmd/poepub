@@ -1,4 +1,4 @@
-// Shared by the sampler's browser checks (audio.mjs, ui.mjs, smooth.mjs).
+// Shared by the sampler's browser checks (audio.mjs, ui.mjs, smooth.mjs, keep.mjs).
 import { sleep } from '../link/rig.mjs';
 export { sleep };
 

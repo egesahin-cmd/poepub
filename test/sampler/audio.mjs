@@ -341,7 +341,8 @@ try {
   ok('WARP switched on under a plain loop: it goes on from the same place in the sound', on(ts(plain), [0, 0.5, 1, 1.5, 2]), ts(plain));
   const up = await run(p, `SMP.set(13, 'warp', false); await __w(200); var k = await __take(async function () { SMP.play(13); await __w(350); SMP.set(13, 'pitch', 12); await __w(480); SMP.set(13, 'warp', true); }, 900); SMP.stopAll(); SMP.set(13, 'pitch', 0); SMP.set(13, 'fit', 'beats'); return __hitsIn(k, 0.1);`);
   const gaps = ts(up).slice(1).map((t, i, a) => i ? +(t - a[i - 1]).toFixed(3) : null).slice(1);
-  ok('and from there too when it had been pitched on the way', gaps.length >= 4 && gaps.every((g) => Math.abs(g - 0.25) < 0.008), [ts(up), gaps]);
+  /* 12 ms: the 10 ms in which PITCH glides are not counted in its place (5.7 ms here), and the audio clock moves in blocks of 2.7 */
+  ok('and from there too when it had been pitched on the way', gaps.length >= 4 && gaps.every((g) => Math.abs(g - 0.25) < 0.012), [ts(up), gaps]);
   const die = await run(p, `TF.setBpm(120); await SMP.savePad(14, __sine(1, 2000, AC.sampleRate), { name: 'tone' }); await SMP.analyse(14); SMP.setBpm(14, 120); SMP.set(14, 'fit', 'tape'); SMP.set(14, 'warp', true); await __w(200);
     var k = await __take(async function () { SMP.play(14); await __w(300); TF.setBpm(180); }, 900), d = k.d, a = 0, z = d.length - 1; TF.setBpm(120); while (Math.abs(d[a]) < 0.02) a++; while (Math.abs(d[z]) < 0.001) z--;
     function pk(i, j) { for (var m = 0; i < j; i++) m = Math.max(m, Math.abs(d[i])); return m; }

@@ -15,15 +15,32 @@ var SMPS = (function () {
   'use strict';
   var KEY = 'psm_', DB = 'phonelab-sampler', STORE = 'samples';
 
-  /* ── settings ── */
-  var saveT = null, pending = null;
+  /* ── settings ──
+     live: the state itself, the object the engine works on. last: the text of the settings as this page last
+     read or wrote them. When something else is stored, another tab with the app open has written since. */
+  var saveT = null, live = null, last = null, merged = null;
+  function stored() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
   function loadState() {
-    var s = null; try { s = localStorage.getItem(KEY); } catch (e) {}
-    return s ? SMPC.normalize(s) : SMPC.defaults();
+    last = stored();
+    return (live = last ? SMPC.normalize(last) : SMPC.defaults());
   }
-  function write() { try { localStorage.setItem(KEY, SMPC.serialize(pending)); return true; } catch (e) { return false; } }
+  /* Then what it has changed comes in first (SMPC.merge): this page must not write it away again. */
+  function look() {
+    var s = stored(), was = last, came;
+    if (!live || !s || s === last || !SMPC.merges(s)) return;
+    last = s;
+    came = SMPC.merge(live, SMPC.normalize(was), SMPC.normalize(s));
+    if (merged && (came.pads.length || came.bus || came.ratio)) merged(came);
+  }
+  function write() {
+    look();
+    var s = SMPC.serialize(live);
+    try { localStorage.setItem(KEY, s); } catch (e) { return false; }
+    last = s;
+    return true;
+  }
   function saveState(state) {
-    pending = state;
+    live = state;
     clearTimeout(saveT);
     saveT = setTimeout(function () { saveT = null; write(); }, 300);
   }
@@ -35,7 +52,10 @@ var SMPS = (function () {
   /* an edit made in the last 300 ms must not be lost to a closed tab or a locked phone */
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', flush);
-    document.addEventListener('visibilitychange', function () { if (document.hidden) flush(); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) flush(); else look(); });
+    /* what another tab writes is taken in at once, or by one that was asleep then, when it is looked at again */
+    window.addEventListener('storage', function (e) { if (e.key === KEY) look(); });
+    window.addEventListener('pageshow', look);
   }
 
   /* ── audio ── */
@@ -60,14 +80,21 @@ var SMPS = (function () {
     return p;
   }
   /* One transaction, one request; resolves with the request's result once the transaction has
-     completed (so a "saved" answer means it is on disk, not only queued). */
-  function tx(mode, fn) {
-    return open().then(function (db) {
+     completed (so a "saved" answer means it is on disk, not only queued). A browser may drop the
+     connection behind the page's back, an iPhone does it to one in the background, and then nothing
+     works on it any more: what fails is tried once more on a new one. */
+  function tx(mode, fn, last) {
+    var p = open();
+    return p.then(function (db) {
       return new Promise(function (res, rej) {
         var t, rq;
         try { t = db.transaction(STORE, mode); rq = fn(t.objectStore(STORE)); } catch (e) { rej(refused(e)); return; }
         t.oncomplete = function () { res(rq ? rq.result : undefined); };
         t.onerror = t.onabort = function () { rej(refused(t.error)); };
+      }).catch(function (e) {
+        if (last || e.name === 'QuotaExceededError') throw e;                     /* a full disk stays full */
+        if (dbP === p) { dbP = null; db.close(); }
+        return tx(mode, fn, true);
       });
     });
   }
@@ -96,6 +123,7 @@ var SMPS = (function () {
   }
 
   return { loadState: loadState, saveState: saveState, flush: flush,
+           onMerge: function (cb) { merged = cb; },          /* told what came in from another tab, once it is in the state */
            putAudio: putAudio, getAudio: getAudio, delAudio: delAudio, ids: ids,
            persist: persist, persisted: persisted };
 })();

@@ -347,3 +347,35 @@ test('kit: anything else, or only part of one, is refused whole', () => {
   for (const s of [null, {}, { id: 'x', sr: 8000, ch: 1, frames: 0 }, { id: 'x', sr: 8000, ch: 1, frames: 1.5 }, { id: 'x', sr: 8000, ch: 1, frames: -4 }, { id: 'x', sr: 8000, ch: 0, frames: 2 }, { id: 'x', sr: 8000, ch: 1e9, frames: 2 }, { id: 'x', sr: 'a', ch: 1, frames: 2 }, { id: 7, sr: 8000, ch: 1, frames: 2 }])
     bad('a sound that makes no sense: ' + JSON.stringify(s), made({ state: C.defaults(), samples: [s] }, 64));
 });
+
+/* ── the same kit open in two pages ── */
+function kitOf(names) { const s = C.defaults(); names.forEach((n, i) => { if (n) { s.pads[i].id = 'id-' + n; s.pads[i].name = n; } }); return s; }
+const again = (s) => C.normalize(C.serialize(s));
+const namesOf = (s) => s.pads.map((p) => p.name).join('|').replace(/[|]+$/, '');
+test('merge: what another page has changed comes in, what was changed here stands', () => {
+  const was = kitOf(['a', 'b', 'c']), mine = again(was), theirs = again(was);
+  theirs.pads[0] = C.pad(); theirs.pads[1].vol = 11; theirs.pads[3] = { ...C.pad(), id: 'id-d', name: 'd' }; theirs.bus.lo = 3;
+  mine.pads[1].vol = 22; mine.pads[2] = C.pad(); mine.ratio.q = 99;
+  const took = C.merge(mine, was, theirs);
+  assert.deepEqual(took, { pads: [0, 3], sounds: [0, 3], bus: true, ratio: false });
+  assert.equal(namesOf(mine), '|b||d');
+  assert.deepEqual([mine.pads[1].vol, mine.bus.lo, mine.ratio.q], [22, 3, 99]);
+});
+test('merge: the pad that is looked at and the page on the screen are each page\'s own', () => {
+  const was = kitOf(['a']), mine = again(was), theirs = again(was);
+  theirs.sel = 5; theirs.page = 'env'; theirs.src = 'mic'; mine.sel = 2;
+  assert.deepEqual(C.merge(mine, was, theirs), { pads: [], sounds: [], bus: false, ratio: false });
+  assert.deepEqual([mine.sel, mine.page, mine.src], [2, 'wave', 'file']);
+});
+test('merge: a live pad that only reads differently once it is saved has not been changed here', () => {
+  const was = kitOf(['a']), theirs = again(was), mine = again(was);
+  mine.pads[0].heard = { bpm: 0, spare: 1 }; theirs.pads[0].vol = 5;                    /* normalize makes null of that */
+  const took = C.merge(mine, was, theirs);
+  assert.deepEqual([took.pads, took.sounds], [[0], []]);                              /* the same sound, set differently */
+  assert.equal(mine.pads[0].vol, 5);
+});
+test('what a page with the older code has written can be told from the rest', () => {
+  assert.equal(C.defaults().v, 2); assert.equal(C.normalize('{"v":1}').v, 2);
+  assert.equal(C.merges(C.serialize(C.defaults())), true);
+  for (const s of ['{"v":1,"pads":[]}', '{}', 'null', 'x', '', null]) assert.equal(C.merges(s), false, String(s));
+});

@@ -41,7 +41,7 @@ var SMP = (function () {
   var onsets = [];                            /* per pad: where its hits are, seconds into its buffer; null until that is known */
   var slices = [];                            /* per pad: the pieces BEATS plays (SMPC.slices), from those hits; null until then */
   var missing = [];                           /* pads emptied at load: their audio was gone */
-  var unread = [];                            /* pads whose audio could not be read this visit (storage refused) */
+  var unread = [];                            /* pads whose audio is stored but could not be read: see read() */
   var nodes = null, api;
   var heardCbs = [], changeCbs = [];
   for (var i0 = 0; i0 < N; i0++) { buffers.push(null); revs.push(null); onsets.push(null); slices.push(null); voices.push([]); litN.push(0); waking.push(0); }
@@ -64,30 +64,55 @@ var SMP = (function () {
     for (var c = 0; c < rec.ch; c++) b.copyToChannel(SMPC.fromPcm16(rec.pcm[c]), c);
     return b;
   }
-  var ready = Promise.all(state.pads.map(function (p, i) {
-    if (!p.id) return null;
-    return SMPS.getAudio(p.id).then(function (rec) {
-      if (rec && rec.pcm && rec.pcm.length && rec.pcm[0].length) {
-        try { buffers[i] = bufferFrom(rec); return; } catch (e) {}
-      }
-      state.pads[i] = SMPC.pad(); missing.push(i);          /* the record is gone or unusable: the pad is empty now */
-    }, function () { unread.push(i); });                     /* storage would not answer: keep the settings, try next visit */
-  })).then(function () {
-    /* pads that share one sample (COPY) share one buffer */
-    for (var i = 0; i < N; i++) for (var j = 0; j < i; j++) if (buffers[i] && state.pads[i].id === state.pads[j].id && buffers[j]) { buffers[i] = buffers[j]; break; }
-    if (missing.length) { missing.sort(function (a, b) { return a - b; }); save(); }
+  function taken(pad) { return !!state.pads[pad].id; }       /* it has a sound, though that may not be in memory (yet) */
+  /* A pad's sound, from storage into memory. No record: the pad is empty now. A storage that does not answer,
+     or no memory for it: the sound is still there, so the pad keeps its settings and is `unread`, until a touch
+     on it (reread) or the next visit. Resolves whether the pad has its sound. */
+  function read(i) {
+    var id = state.pads[i].id;
+    function here() { return state.pads[i].id === id; }      /* the pad was not given another sound meanwhile */
+    return SMPS.getAudio(id).then(function (rec) {
+      if (!here()) return false;
+      if (!rec || !rec.pcm || !rec.pcm.length || !rec.pcm[0].length) { state.pads[i] = SMPC.pad(); known(i); missing.push(i); save(); return false; }
+      buffers[i] = bufferFrom(rec); known(i);
+      return true;
+    }).catch(function () { if (here() && unread.indexOf(i) < 0) unread.push(i); return false; });
+  }
+  function known(pad) { var k = unread.indexOf(pad); if (k >= 0) unread.splice(k, 1); }
+  /* Once more. Where that works, the others that could not be read are read too. */
+  function reread(pad) {
+    return read(pad).then(function (ok) { return Promise.all(ok ? unread.slice().map(read) : []).then(function () { moveIn(); return ok; }); });
+  }
+  var ready = Promise.all(state.pads.map(function (p, i) { return p.id ? read(i) : null; })).then(function () {
+    missing.sort(function (a, b) { return a - b; });
     moveIn();
   });
-  /* The pads have their sounds, at boot or out of a kit file: REV pads get their reversed copy back (plain
-     buffers, so still no audio context), and every sound is listened to: where its hits are, and how fast
-     it goes if nobody has asked yet. */
+  /* Another tab with the app open has changed these pads, the bus or the ratio filter, and here they are as they
+     are there now. A pad that was sounding is silent. */
+  SMPS.onMerge(function (came) {
+    came.pads.forEach(function (i) {
+      silence(i); known(i);
+      revs[i] = slices[i] = null;
+      if (came.sounds.indexOf(i) >= 0) buffers[i] = onsets[i] = null; else if (onsets[i]) carve(i);
+      applyStrip(i, true);
+    });
+    if (came.bus) setBus('vol', state.bus.vol);              /* with the mixer's fader, and the EQ */
+    if (came.ratio) ratioBuild(rfFund);
+    changed(0);
+    Promise.all(came.pads.map(function (i) { return taken(i) && !buffers[i] ? read(i) : null; })).then(moveIn);
+  });
+  /* Pads have got their sounds, at boot, out of a kit file or from another tab. Those that share one (COPY)
+     share one buffer, REV pads get their reversed copy back (plain buffers, so still no audio context), and
+     every sound that is new here is listened to: where its hits are, and how fast it goes if nobody has asked
+     yet. */
   function moveIn() {
+    for (var i = 0; i < N; i++) for (var j = 0; j < i; j++) if (buffers[i] && state.pads[i].id === state.pads[j].id && buffers[j]) { buffers[i] = buffers[j]; break; }
     for (var k = 0; k < N; k++) {
-      if (!buffers[k] || !state.pads[k].rev) continue;
-      for (var m = 0; m < k && !revs[k]; m++) if (revs[m] && buffers[m] === buffers[k] && state.pads[m].s === state.pads[k].s && state.pads[m].e === state.pads[k].e) revs[k] = revs[m];
+      if (!buffers[k] || revs[k] || !state.pads[k].rev) continue;
+      for (var m = 0; m < N && !revs[k]; m++) if (revs[m] && buffers[m] === buffers[k] && state.pads[m].s === state.pads[k].s && state.pads[m].e === state.pads[k].e) revs[k] = revs[m];
       if (!revs[k]) makeRev(k);
     }
-    for (var h = 0; h < N; h++) if (buffers[h] && buffers.indexOf(buffers[h]) === h) hear(buffers[h]);
+    for (var h = 0; h < N; h++) if (buffers[h] && !onsets[h]) hear(buffers[h]);
     changed(0);
   }
 
@@ -799,6 +824,7 @@ var SMP = (function () {
       var letGo = waking[pad] === 2;
       waking[pad] = 0;
       if (letGo && state.pads[pad].hold) return;             /* held and let go before the audio came back: nothing to play */
+      if (running(pad).some(function (v) { return v.latch; })) return;       /* the loop the phone had silenced goes on: that is what this tap was for */
       start(pad, null, tOff, o);
     }, function () { waking[pad] = 0; });
   }
@@ -842,11 +868,14 @@ var SMP = (function () {
   }
   function used(id, except) { for (var i = 0; i < N; i++) if (i !== except && state.pads[i].id === id) return true; return false; }
   function forget(id, except) { return id && !used(id, except) ? SMPS.delAudio(id).catch(noop) : Promise.resolve(); }
+  /* A recording is deleted only once the settings that no longer name it are written: a page that is closed
+     in between must not come back to a pad whose sound is gone. */
+  function giveUp(old, pad) { save(); return SMPS.flush() ? forget(old, pad) : Promise.resolve(); }
   function newId() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
   /* ── pads ── */
   /* The whole buffer becomes the pad (the caller cuts S..E first), so s = 0 and e = its length.
-     Nothing about the pad changes until the audio is safely stored. */
+     Nothing about the pad changes until the audio is safely stored, and the settings that name it. */
   function savePad(pad, buffer, meta) {
     meta = meta || {};
     if (buffer.duration > SMPC.LIM.pad + 1e-6) return Promise.resolve({ ok: false, why: 'long' });
@@ -854,17 +883,18 @@ var SMP = (function () {
     var id = newId(), pcm = [];
     for (var c = 0; c < buffer.numberOfChannels; c++) pcm.push(SMPC.toPcm16(buffer.getChannelData(c)));
     return SMPS.putAudio(id, { sr: buffer.sampleRate, ch: buffer.numberOfChannels, pcm: pcm }).then(function () {
-      var old = state.pads[pad].id, p = SMPC.pad(), m = {};
+      var was = state.pads[pad], p = SMPC.pad(), m = {};
       for (var k in meta) if (k !== 'name') m[k] = meta[k];
-      silence(pad);
       p.id = id; p.name = String(meta.name || '').slice(0, 24); p.s = 0; p.e = buffer.duration; p.meta = m;
-      state.pads[pad] = SMPC.normPad(p);
+      state.pads[pad] = SMPC.normPad(p); save();
+      if (!SMPS.flush()) { state.pads[pad] = was; save(); return forget(id).then(function () { return { ok: false, why: 'store' }; }); }
+      silence(pad);
       buffers[pad] = buffer; revs[pad] = null; onsets[pad] = null; slices[pad] = null;
       applyStrip(pad, true);                                  /* the new sound starts flat, not with the old pad's TONE and VOL */
-      var k2 = unread.indexOf(pad); if (k2 >= 0) unread.splice(k2, 1);
-      forget(old, pad);
+      known(pad);
+      forget(was.id, pad);
       SMPS.persist();
-      save(); changed();
+      changed();
       hear(buffer);
       return { ok: true };
     }, function () { return { ok: false, why: 'store' }; });
@@ -872,10 +902,10 @@ var SMP = (function () {
   function clearPad(pad) {
     var old = state.pads[pad].id;
     silence(pad);
-    state.pads[pad] = SMPC.pad(); buffers[pad] = null; revs[pad] = null; onsets[pad] = null; slices[pad] = null;
+    state.pads[pad] = SMPC.pad(); buffers[pad] = null; revs[pad] = null; onsets[pad] = null; slices[pad] = null; known(pad);
     applyStrip(pad, true);
-    save(); changed();
-    return forget(old, pad);
+    changed();
+    return giveUp(old, pad);
   }
   function copyPad(from, to) {
     if (from === to || !buffers[from]) return Promise.resolve();
@@ -884,8 +914,8 @@ var SMP = (function () {
     state.pads[to] = SMPC.normPad(JSON.parse(JSON.stringify(state.pads[from])));
     buffers[to] = buffers[from]; revs[to] = revs[from]; onsets[to] = onsets[from]; slices[to] = slices[from]; copies[to] = copies[from];
     applyStrip(to, true);
-    save(); changed(0);
-    return forget(old, to);
+    changed(0);
+    return giveUp(old, to);
   }
   /* Write one field of a pad: normalised, applied to what is sounding, saved.
      Returns { ok: true }, or { ok: false, why: 'mem' } when REV's or SMOOTH's copy would not fit (nothing changes). */
@@ -973,11 +1003,10 @@ var SMP = (function () {
       return SMPS.putAudio(s.as, s).then(function () { s.pcm = null; return next(); }, function () { return no('store'); });
     }
     function swap() {
-      var old = state.pads.map(function (p) { return p.id; });
+      var was = state, old = state.pads.map(function (p) { return p.id; });
       var own = kit.state.pads.map(function (p) { var s = sounds.filter(function (x) { return x.id === p.id; })[0]; p.id = s ? s.as : null; return s; });
-      SMPS.saveState(kit.state);
-      if (!SMPS.flush()) { save(); return no('store'); }
-      state = kit.state;
+      state = kit.state; SMPS.saveState(state);
+      if (!SMPS.flush()) { state = was; save(); return no('store'); }
       for (var i = 0; i < N; i++) {
         silence(i);
         buffers[i] = own[i] ? own[i].buffer : null; revs[i] = onsets[i] = slices[i] = null;
@@ -988,7 +1017,7 @@ var SMP = (function () {
       ratioBuild(rfFund);
       moveIn();
       SMPS.persist();
-      return discard(old).then(function () { return { ok: true }; });
+      return discard(old.filter(function (id) { return !used(id); })).then(function () { return { ok: true }; });
     }
     try { kit = SMPC.unpackKit(bytes); } catch (e) { return no('file'); }
     sounds = kit.samples.filter(function (s) { return kit.state.pads.some(function (p) { return p.id === s.id; }); });
@@ -1045,7 +1074,14 @@ var SMP = (function () {
      does not wait for the worklet, so at most its last 11 ms are not in the take. */
   var REC_KEYS = ['all', 'voice', 'multi', 'birdbox', 'noise', 'riser', 'tenface', 'sampler'];
   var REC_WAIT = 3000;
-  var rec = null, recMod = null, recCbs = [], recWatch = false;
+  var rec = null, recMod = null, recCode = '', recTries = 0, recCbs = [], recWatch = false;
+  /* The worklet's code comes along with the page: the first REC may be an hour later, with the server asleep or
+     the phone offline. Where it did not come, or would not load, it is asked for then, under a new address
+     every time, because Chrome does not ask again for one that has failed. */
+  if (typeof fetch === 'function') fetch('worklets/rec.js').then(function (r) { return r.ok ? r.text() : ''; }).then(function (s) { recCode = s; }, noop);
+  function recLoad(c) {
+    return c.audioWorklet.addModule(recCode ? URL.createObjectURL(new Blob([recCode], { type: 'text/javascript' })) : 'worklets/rec.js?' + ++recTries);
+  }
   function tapOf(key) {
     if (REC_KEYS.indexOf(key) < 0) return null;
     getAC();
@@ -1119,7 +1155,7 @@ var SMP = (function () {
     }
     recSay();
     var mod, wake;
-    try { mod = recMod || (recMod = c.audioWorklet.addModule('worklets/rec.js')); wake = c.state === 'running' ? null : c.resume(); }
+    try { mod = recMod || (recMod = recLoad(c)); wake = c.state === 'running' ? null : c.resume(); }
     catch (e) { mod = Promise.reject(e); }
     /* Audio that never starts (no touch has reached the page, or the phone refuses) must not leave
        it armed for ever: after three seconds it gives up. */
@@ -1135,7 +1171,7 @@ var SMP = (function () {
       r.tap.connect(r.node); r.node.connect(r.sink); r.sink.connect(c.destination);
       return true;
     }).catch(function () {
-      recMod = null;                                           /* a failed load is tried again next time */
+      recMod = null; recCode = '';                             /* a failed load is tried again next time, from the server */
       if (rec === r) recEnd(true);
       return false;
     })]);
@@ -1145,7 +1181,7 @@ var SMP = (function () {
   api = {
     get state() { return state; },
     get _nodes() { return nodes; },
-    buffers: buffers, ready: ready, missing: missing, unread: unread,
+    buffers: buffers, ready: ready, missing: missing, unread: unread, taken: taken, reread: reread,
     onsets: onsets, slices: slices, study: study, analyse: analyse, listening: listening, setBpm: setBpm,
     play: play, release: release, stopAll: stopAll, stopBy: stopBy, audition: audition,
     savePad: savePad, clearPad: clearPad, copyPad: copyPad, set: set, setBus: setBus, setRatio: setRatio, ratioBuild: ratioBuild,

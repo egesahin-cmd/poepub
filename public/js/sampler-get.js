@@ -106,10 +106,11 @@ var SMPGET = (function () {
   function title() {
     if (!el) return;
     el.title.textContent = 'GET A SOUND FOR PAD ' + two(target + 1);
-    if (tk) tk.saveKey.textContent = (SMP.buffers[target] ? 'REPLACE PAD ' : 'SAVE TO PAD ') + two(target + 1);
+    if (tk) tk.saveKey.textContent = (SMP.taken(target) ? 'REPLACE PAD ' : 'SAVE TO PAD ') + two(target + 1);
   }
   function open(pad, src) {
     if (!(pad >= 0 && pad < SMPC.PADS) || !document.getElementById('modSampler')) return;
+    if (SMP.rec.active && !micOn()) return;                    /* INSIDE records what is being played: no sheet over the pads for a touch that missed */
     target = pad;
     if (!el) { build(); say(''); showSource(src || SMP.state.src); }
     else if (src) showSource(src);
@@ -182,7 +183,7 @@ var SMPGET = (function () {
     return out;
   }
   function nextEmpty(from) {
-    for (var k = 1; k <= SMPC.PADS; k++) { var i = (from + k) % SMPC.PADS; if (!SMP.buffers[i]) return i; }
+    for (var k = 1; k <= SMPC.PADS; k++) { var i = (from + k) % SMPC.PADS; if (!SMP.taken(i)) return i; }
     return from;
   }
   function save() {
@@ -279,13 +280,14 @@ var SMPGET = (function () {
     });
     add(host, add(h('div', 'smp-src-inside'), keys, add(h('div', 'smp-get-row'), rec, h('span', 'smp-get-lab', 'Records while you play, on any tab. 60 s at most'))));
   });
+  SMP.onChange(title);                                         /* the pad may have been filled in another tab meanwhile */
   /* A recording has ended: show what it caught, for the pad it was asked for. One started without
      a pad (not from this sheet) aims where the strip's GET key would. */
   SMP.rec.onState(function (st) {
     if (st.active || !('take' in st)) return;
     if (st.was === 'mic') { micRelease(); if (mic.drop) { mic.drop = false; return; } }
     if (typeof SMPUI !== 'undefined') SMPUI.mount();           /* it may have ended before the tab was ever opened */
-    var sel = SMP.state.sel, pad = st.pad >= 0 ? st.pad : (!SMP.buffers[sel] ? sel : nextEmpty(sel));
+    var sel = SMP.state.sel, pad = st.pad >= 0 ? st.pad : (!SMP.taken(sel) ? sel : nextEmpty(sel));
     open(pad, st.was === 'mic' ? 'mic' : 'inside');
     if (!el) return;
     if (st.take) { say(''); take(st.take.buffer, st.take.meta); }

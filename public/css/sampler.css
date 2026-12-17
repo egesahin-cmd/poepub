@@ -132,6 +132,10 @@
 .smp-pad.on svg path{opacity:1}
 #modSampler .smp-pad.filled{background:var(--smp-paper);border:1px solid #000;box-shadow:0 3px 0 #000}
 .smp-pad.filled::after{content:none}
+/* it has a sound that is not in memory: on its way, or (?) it could not be read */
+#modSampler .smp-pad.coming{background:var(--smp-paper);border:1px solid rgba(0,0,0,.4)}
+.smp-pad.coming::after{content:''}
+.smp-pad.unread::after{content:'?'}
 #modSampler .smp-pad.sel{box-shadow:0 0 0 2px var(--smp-cream),0 0 0 4px #000}
 #modSampler .smp-pad.filled.sel{box-shadow:0 3px 0 #000,0 0 0 2px var(--smp-cream),0 0 0 4px #000}
 #modSampler .smp-pad.on{background:var(--smp-blue);color:var(--smp-cream);box-shadow:0 1px 0 #000;transform:translateY(2px)}

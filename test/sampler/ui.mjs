@@ -40,6 +40,16 @@ try {
   await s.ev(`try{dismissLanding()}catch(e){}; switchTab('sampler'); 1`);
   const sm = await s.ev(`[document.querySelector('.smp-screen').offsetHeight, document.querySelector('.smp-pad').offsetWidth, innerHeight - document.querySelector('.smp-pad[data-i="0"]').getBoundingClientRect().bottom]`);
   ok('375x553: 110 px screen, pads of 60 px or more, the bottom row clear of the edge', sm[0] === 110 && sm[1] >= 60 && sm[1] <= 64 && sm[2] >= 10, sm);
+  /* On a small phone the sheet rises right under the finger that asked for it. That same tap must not press a key in it.
+     (Here, while every pad is empty: the two pages are two tabs of one browser, and have one kit.) */
+  await until('small phone: the sheet code is there', s, `typeof SMPGET === 'object' && typeof SMP === 'object'`);
+  await s.ev(`window.__in = []; document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.smp-get')) __in.push(e.target.className || e.target.tagName); }, true); 1`);
+  const ghost = [];
+  for (const i of [0, 1, 2, 3, 4, 7]) {
+    await s.tap('.smp-pad[data-i="' + i + '"]');
+    ghost.push(await s.ev(`(function(){ var r = [SMPGET.target, !!document.querySelector('.smp-get'), __in.join()]; SMPGET.close(); __in.length = 0; return r; })()`));
+  }
+  ok('the tap that opens GET never presses anything inside it', ghost.every((g, k) => g[0] === [0, 1, 2, 3, 4, 7][k] && g[1] === true && g[2] === ''), ghost);
 
   /* ── pads you can touch, and the WAVE screen (p was reloaded above: the tab is shut again) ── */
   await until('the engine is there', p, `typeof SMP === 'object' && typeof SMPUI === 'object'`); await p.ev(HELPERS);
@@ -521,16 +531,6 @@ try {
     localStorage.setItem('psm_key', 'test'); __net.fs = null; SMPGET.close(); return o;`);
   ok('nothing found, a Freesound failure, an empty search and a wrong key each get one plain line', fe.none === 'true|Nothing found|0' && fe.busy === 'false|Freesound is busy, try again in a minute' &&
     fe.blank === 'false|Type something to search for|0' && fe.key === 'false|Wrong key|null|true', fe);
-
-  /* On a small phone the sheet rises right under the finger that asked for it. That same tap must not press a key in it. */
-  await until('small phone: the sheet code is there', s, `typeof SMPGET === 'object' && typeof SMP === 'object'`);
-  await s.ev(`window.__in = []; document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.smp-get')) __in.push(e.target.className || e.target.tagName); }, true); 1`);
-  const ghost = [];
-  for (const i of [0, 1, 2, 3, 4, 7]) {
-    await s.tap('.smp-pad[data-i="' + i + '"]');
-    ghost.push(await s.ev(`(function(){ var r = [SMPGET.target, !!document.querySelector('.smp-get'), __in.join()]; SMPGET.close(); __in.length = 0; return r; })()`));
-  }
-  ok('the tap that opens GET never presses anything inside it', ghost.every((g, k) => g[0] === [0, 1, 2, 3, 4, 7][k] && g[1] === true && g[2] === ''), ghost);
 
 
   /* ── TRACKER: a lane that plays a pad ── */

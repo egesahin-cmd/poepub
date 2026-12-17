@@ -115,7 +115,7 @@ export function rig({ port, debugPort, chromeArgs = [] }) {
     };
     const shot = async (file) => { writeFileSync(file, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64')); };
     await load();
-    return { ev, load, centre, tap, drag, away, shot, errors };
+    return { ev, load, centre, tap, drag, away, shot, errors, send };
   }
   return { BASE, startServer, stopServer, openBrowser, page, ok, until, finish };
 }

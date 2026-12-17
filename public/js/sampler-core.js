@@ -10,6 +10,7 @@
 var SMPC = (function () {
   'use strict';
   var PADS = 16, BLUE = '#2438c9';
+  var MERGES = 2;                             /* the settings' v: since this one, a page merges before it writes (see merge) */
   var PAGES = ['wave', 'pad', 'time', 'env', 'bus', 'ratio'];
   var FITS = ['tape', 'beats', 'smooth'];
   var SRCS = ['file', 'mic', 'inside', 'link', 'freesound'];
@@ -25,7 +26,7 @@ var SMPC = (function () {
              warp: false, fit: 'tape', warpedOnce: false, speed: 100, bpm: null, bpmBy: null, beats: null, heard: null, meta: null };
   }
   function defaults() {
-    var s = { v: 1, sel: 0, page: 'wave', src: 'file', pads: [],
+    var s = { v: MERGES, sel: 0, page: 'wave', src: 'file', pads: [],
               bus: { vol: 80, lo: 0, mid: 0, hi: 0 },
               ratio: { on: false, q: 12, lo: 1, hi: 32, mix: 100, tilt: 40, spread: 0, oct: 0 } };
     for (var i = 0; i < PADS; i++) s.pads.push(pad());
@@ -67,7 +68,7 @@ var SMPC = (function () {
     o = obj(o);
     var d = defaults(), b = obj(o.bus), r = obj(o.ratio), pads = Array.isArray(o.pads) ? o.pads : [];
     return {
-      v: 1,
+      v: MERGES,
       sel: int(o.sel, 0, PADS - 1, d.sel),
       page: pick(o.page, PAGES, d.page),
       src: pick(o.src, SRCS, d.src),
@@ -79,6 +80,26 @@ var SMPC = (function () {
     };
   }
   function serialize(s) { return JSON.stringify(s); }
+
+  /* ── the app open in two tabs ──
+     Both have the whole kit in memory and write all of it. So before a page writes, what another one has changed
+     since this one last read or wrote (`was`) comes into `mine`, pad by pad; what was changed here stands. The pad
+     that is looked at, the page on the screen and GET's source stay each page's own. Returns what came in:
+     pads, and those of them that hold another sound now. */
+  function merge(mine, was, theirs) {
+    function eq(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+    var as = normalize(serialize(mine)), out = { pads: [], sounds: [], bus: false, ratio: false };       /* compared as it would be saved */
+    function came(own, old, now) { return eq(own, old) && !eq(now, old); }
+    for (var i = 0; i < PADS; i++) if (came(as.pads[i], was.pads[i], theirs.pads[i])) {
+      if (mine.pads[i].id !== theirs.pads[i].id) out.sounds.push(i);
+      mine.pads[i] = theirs.pads[i]; out.pads.push(i);
+    }
+    ['bus', 'ratio'].forEach(function (k) { if (came(as[k], was[k], theirs[k])) { mine[k] = theirs[k]; out[k] = true; } });
+    return out;
+  }
+  /* Written by a page that does so? One that still runs the code from before (v: 1) writes back whatever it had
+     when it was opened, and that is nothing to follow. */
+  function merges(str_) { var o; try { o = JSON.parse(str_); } catch (e) {} return isNum(obj(o).v) && o.v >= MERGES; }
 
   /* ── layout ───────────────────────────────────────────────────────────────
      Under the tab bar the fixed zones are: strip 42, screen + 8, page row 29,
@@ -512,7 +533,7 @@ var SMPC = (function () {
   return {
     PADS: PADS, BLUE: BLUE, PAGES: PAGES, FITS: FITS, SRCS: SRCS, LIM: LIM,
     linkId: linkId, linkStart: linkStart, fmtTime: fmtTime, parseTime: parseTime,
-    pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, serialize: serialize,
+    pad: pad, defaults: defaults, normPad: normPad, normalize: normalize, merge: merge, merges: merges, serialize: serialize,
     layout: layout, peaks: peaks, snapZero: snapZero, trimPoints: trimPoints,
     HIT: HIT, onsets: onsets, mono: mono, slices: slices, zeroCuts: zeroCuts, mirror: mirror,
     tapeRate: tapeRate, beatOf: beatOf, stepTime: stepTime, loopBeats: loopBeats, stretchOf: stretchOf, tempoMap: tempoMap,
