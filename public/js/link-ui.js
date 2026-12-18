@@ -150,6 +150,7 @@
     var saved = null;
     if (m) { try { saved = JSON.parse(sessionStorage.getItem(SS_KEY)); } catch (_) {} }
     ov.classList.add('lk-sheet');
+    ov.classList.remove('hidden');                                  // even where SHOW ON LANDING is off
     card.innerHTML =
       '<div class="lk-sheet-tag ' + want + '">' + SIGNAL + (m ? 'MASTER' : 'SLAVE') + '</div>' +
       '<div class="lk-field"><label for="lkRoom">ROOM</label><input class="call-input" id="lkRoom" placeholder="room name" maxlength="40" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"></div>' +

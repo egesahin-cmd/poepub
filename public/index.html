@@ -804,6 +804,8 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bac
     <button class="lp-enter" onclick="dismissLanding()">ENTER</button>
   </div>
 </div>
+<script>/* SHOW ON LANDING off (QR tab) on this phone: hidden before it is ever drawn. LINK's join step brings it back. */
+try{if(localStorage.getItem('plp_off')==='1')document.getElementById('landingOverlay').classList.add('hidden');}catch(e){}</script>
 <div id="app">
 <div class="tabs">
   <button class="tab active" data-tab="voice" onclick="switchTab('voice')">VOICE</button>
@@ -1177,6 +1179,7 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bac
 <div class="mod" id="modQr">
   <div style="display:flex;flex-direction:column;align-items:center;gap:16px;padding-top:70px">
     <div id="appQR" style="padding:12px;background:#ede7d4;border:2px solid #000;border-radius:2px;line-height:0"></div>
+    <div class="af-btoggle on" id="lpShowToggle" role="switch" aria-checked="true" onclick="lpToggleShow()"><span class="af-sw"></span>SHOW ON LANDING</div>
   </div>
 </div>
 
@@ -6405,6 +6408,11 @@ function dismissLanding(){
   var o=document.getElementById('landingOverlay');
   if(o)o.classList.add('hidden');
 }
+/* SHOW ON LANDING, in QR: whether THIS phone opens on the landing card (everyone else's still does). */
+function lpShowOff(){try{return localStorage.getItem('plp_off')==='1';}catch(e){return false;}}
+function lpShowSync(){var t=document.getElementById('lpShowToggle');if(!t)return;var on=!lpShowOff();t.classList.toggle('on',on);t.setAttribute('aria-checked',on?'true':'false');}
+function lpToggleShow(){try{if(lpShowOff())localStorage.removeItem('plp_off');else localStorage.setItem('plp_off','1');}catch(e){}lpShowSync();}
+lpShowSync();
 switchTab('birdbox');
 (function initQRCodes(){
   if(typeof QRCode==='undefined')return;
